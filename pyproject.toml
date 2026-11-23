@@ -68,6 +68,7 @@ packages = ["src/hl"]
 exclude = [
     "data/",
     "experiment/outputs_rerun/",
+    "experiment/*/log/",
     "example_out*",
     "model_checkpoints/",
     ".venv/",

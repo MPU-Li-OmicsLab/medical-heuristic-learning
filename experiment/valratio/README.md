@@ -84,11 +84,11 @@ export DEEPSEEK_API_KEY="你的密钥"
 ### 完整运行（训练 + 比例扫描）
 
 ```bash
-uv run python experiment/valratio/run_valratio_hl.py --seed 42
+uv run python experiment/valratio/run_valratio_hl.py --seeds 36 38 40 --workers 3
 ```
 
 默认参数：`--train-total 3000`、`--test-total 1000`、
-`--mhl-val-total 3000`、`--val-ratio-total 3000`、`--iterations 10`。
+`--mhl-val-total 3000`、`--val-ratio-total 3000`、`--iterations 15`。每个种子训练一次，重复命令可以补跑缺失的比例评估。
 
 ### 只检查数据划分（不发 LLM 请求）
 
@@ -114,23 +114,26 @@ uv run python experiment/valratio/run_valratio_hl.py \
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `--seed` | `42` | 全部划分共用的随机种子 |
+| `--seeds` | `42` | 一个或多个随机种子 |
+| `--seed` | 无 | 单种子覆盖 |
+| `--workers` | `1` | 同时执行的种子数 |
 | `--train-total` | `3000` | 1:1 平衡训练集总量 |
 | `--test-total` | `1000` | 1:1 平衡测试集总量 |
 | `--mhl-val-total` | `3000` | MHL 规则演化验证集总量 |
 | `--val-ratio-total` | `3000` | 每个比例验证集的总量 |
-| `--iterations` | `10` | MHL 规则迭代轮数 |
+| `--iterations` | `15` | MHL 规则迭代轮数上限 |
 | `--model-path` | 无 | 已训练模型路径；设置后跳过训练 |
 | `--check-split` | 关闭 | 只构建/校验划分，不发 LLM 请求 |
-| `--output-root` | `experiment/valratio/outputs` | 产物根目录 |
-| `--csv-out` | `experiment/valratio/valratio_hl_seed<seed>.csv` | 结果 CSV 路径 |
+| `--output-root` | `experiment/valratio/log` | 产物根目录 |
+| `--csv-out` | 见下方 | 结果 CSV 路径 |
+| `--rerun-existing` | 关闭 | 重跑选中的任务 |
 
 ## 输出目录与文件
 
 单个种子的运行目录：
 
 ```text
-experiment/valratio/outputs/seed<seed>/<时间戳>/
+experiment/valratio/log/seed<seed>/UKB/MHL/run-<尝试编号>/
 ├── data_splits/
 │   ├── train.csv
 │   ├── test.csv
@@ -160,7 +163,7 @@ experiment/valratio/outputs/seed<seed>/<时间戳>/
 汇总 CSV（每个种子一个）：
 
 ```text
-experiment/valratio/valratio_hl_seed<seed>.csv
+experiment/valratio/log/valratio_hl_seed<seed>.csv
 ```
 
 字段为：种子、数据集、验证集比例、验证集总量、正例数、负例数、ACC、
@@ -172,6 +175,6 @@ F1、Sensitivity、Specificity、TP、FP、FN、TN、status、error、out_dir。
 - 本实验不训练任何对比模型；比例扫描只发生在验证阶段。
 - MHL 训练和验证需要远程 LLM 调用，耗时长且产生费用；建议先用
   `--check-split` 确认划分，再单种子完整运行。
-- 同一个种子重新运行会生成新的时间戳目录，不会覆盖已有 MHL 产物。
+- 评估已有模型时，默认写入 `log/valratio_eval_seed<seed>.csv`。训练和评估产物的路径均受 `--output-root` 控制。
 - 汇总 CSV 中 `ACC`、`F1`、`Sensitivity`、`Specificity` 保留 3 位小数，
   `TP/FP/FN/TN` 为整数。

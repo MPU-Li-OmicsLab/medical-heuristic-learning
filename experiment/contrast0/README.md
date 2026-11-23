@@ -72,7 +72,7 @@ export VVEAI_GPT55_API_KEY="你的密钥"
 1. 按种子抽取 500 个正例和 500 个负例作为测试集。
 2. 再抽取 500 个正例和 500 个负例作为验证集，且不与测试集重叠。
 3. 从剩余训练池抽取 1,000 条 1:1 平衡训练数据；某一类别不足 500 条时允许有放回抽样。
-4. 使用相同的 HL 配置完成单变量探测、知识生成、初始规则和迭代优化。
+4. 使用相同的 HL 配置完成单变量探测、知识生成、初始规则和最多 15 轮迭代优化。
 5. 加载 `final_heuristic_model.py`，仅在最后对保留测试集评估。
 6. 报告 Accuracy、F1、Sensitivity 和 Specificity。
 
@@ -115,20 +115,14 @@ uv run python experiment/contrast0/run_contrast0.py \
 ### 并行运行
 
 ```bash
-uv run python experiment/contrast0/run_contrast0.py --workers 2
+uv run python experiment/contrast0/run_contrast0.py --seeds 36 38 40 --workers 3
 ```
 
-`--workers` 使用多进程并发执行独立 LLM 任务。提高并发前应确认服务商速率限制、账户额度和本机内存。
+`--workers` 限制整条命令同时执行的 MHL 任务数，任务按不同种子交替调度。
 
 ### 续跑、重试和强制重跑
 
-```bash
-uv run python experiment/contrast0/run_contrast0.py --resume
-uv run python experiment/contrast0/run_contrast0.py --resume --retry-errors
-uv run python experiment/contrast0/run_contrast0.py --rerun-existing
-```
-
-单独使用 `--resume` 会跳过汇总表中所有已有任务，包括错误任务；与 `--retry-errors` 同时使用才会重新执行错误项。`--rerun-existing` 会强制重跑当前筛选范围内的已有项。
+重复原命令即可续跑。脚本核对任务配置和产物，从完整产物恢复缺失的汇总行。失败任务会在下次运行时重试。`--rerun-existing` 强制重新训练当前选中的任务。
 
 ## 命令行参数
 
@@ -139,9 +133,7 @@ uv run python experiment/contrast0/run_contrast0.py --rerun-existing
 | `--seed` | 无 | 单种子快捷覆盖；设置后覆盖 `--seeds` |
 | `--datasets` | `UKB YHD` | 一个或两个数据集 |
 | `--workers` | `1` | LLM 任务并发进程数 |
-| `--output-root` | `experiment/contrast0/outputs` | 单次 HL 产物根目录 |
-| `--resume` | 关闭 | 按每个种子的汇总 CSV 跳过已有任务 |
-| `--retry-errors` | 关闭 | 与 `--resume` 配合，重新执行错误项 |
+| `--output-root` | `experiment/contrast0/log` | 产物目录和续跑检查范围 |
 | `--rerun-existing` | 关闭 | 强制重新执行当前筛选出的已有项 |
 
 ## 输出目录与文件
@@ -149,7 +141,7 @@ uv run python experiment/contrast0/run_contrast0.py --rerun-existing
 每个种子维护一个汇总 CSV：
 
 ```text
-experiment/contrast0/contrast0_rerun_seed<seed>.csv
+experiment/contrast0/log/contrast0_seed<seed>.csv
 ```
 
 脚本在每个任务结束后原子更新 CSV，字段包括大模型、数据集、四项指标、`status` 和 `error`，因此中途终止时已完成结果仍可用于续跑。
@@ -157,7 +149,7 @@ experiment/contrast0/contrast0_rerun_seed<seed>.csv
 每个任务的产物目录为：
 
 ```text
-<output-root>/<数据集>/<模型名>/<时间戳>/
+<output-root>/seed<seed>/<数据集>/<模型名>/run-<尝试编号>/
 ```
 
 模型名中的 `/` 会替换成 `_`。主要文件：
@@ -174,12 +166,12 @@ experiment/contrast0/contrast0_rerun_seed<seed>.csv
 | `heldout_test_summary.json` | 保留测试集指标及运行元数据 |
 | `heldout_test_summary.txt` | 便于人工阅读的测试摘要 |
 
-每次新任务都会创建带时间戳的目录，不应手工复用已有任务目录。汇总 CSV 是续跑状态入口，具体模型和诊断信息以产物目录为准。
+训练和评估完成后分别记录 `trained.json` 和 `completed.json`。评估缺失时，脚本使用已保存的模型补跑评估。
 
 ## 结果解读与注意事项
 
 - 四项指标都来自未参与训练和规则迭代的 1,000 条平衡测试集。
 - 不同种子会改变训练、验证和测试样本，应按模型、数据集汇总三个种子的结果。
 - 训练集在类别不足时可能有放回抽样；相关采样元数据会写入测试摘要。
-- `status=error` 时先查看汇总表的 `error` 和产物目录，再使用 `--resume --retry-errors`。
+- `status=error` 时先查看汇总表的 `error` 和产物目录，再重复原命令。
 - 并发不会改变单任务的数据种子，但可能更快触发 API 限流。
