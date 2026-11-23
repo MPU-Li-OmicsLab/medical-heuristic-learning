@@ -35,7 +35,7 @@ CORELS 1.1.29 从源码构建时需要 C++ 编译工具链。若在 Python 3.11�
 
 标签必须能转换为 `0/1`。每个类别至少要能提供验证集与测试集所需的样本，并在扣除这两部分后保留可用于训练的样本。
 
-### HL 密钥
+### MHL 的 LLM 配置
 
 运行 `run_contrast1_balance_hl.py` 前设置：
 
@@ -51,6 +51,9 @@ HL 入口支持以下环境变量：
 | `CONTRAST1_HL_KEY_ENV` | `DEEPSEEK_API_KEY` |
 | `CONTRAST1_HL_MODEL` | `deepseek-v4-pro` |
 | `CONTRAST1_HL_TEMPERATURE` | `0.0` |
+| `CONTRAST1_HL_THINKING_STRENGTH` | API 默认 |
+
+`--llm-base-url`、`--llm-model`、`--llm-api-key` 和 `--llm-thinking-strength` 可分别指定本次请求的地址、模型、密钥和思考强度。省略密钥参数时，从 `CONTRAST1_HL_KEY_ENV` 指定的环境变量读取密钥。
 
 ## 实验设计
 

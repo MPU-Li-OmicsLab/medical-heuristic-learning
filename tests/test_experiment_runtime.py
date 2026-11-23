@@ -14,7 +14,9 @@ import pytest
 from experiment import mhl
 from experiment.ablation import run_ablation
 from experiment.continuous_learning import run_continuous_learning_hl_v2 as continual
+from experiment.contrast1 import run_contrast1_balance_hl as contrast1_mhl
 from experiment.contrast2 import run_contrast2 as contrast2
+from experiment.contrast2 import run_contrast2_hl as contrast2_mhl
 from experiment.modeling import contrast as baseline
 from experiment.modeling.config import CONTRAST2_MODEL_NAMES, DEEPTAB_TRAINER_PARAMS, STANDARD_MODEL_PARAMS
 from experiment.modeling.train_eval import fit_model, load_fitted_model, predict_positive_probability, save_fitted_model
@@ -187,6 +189,86 @@ def _fake_mhl(cfg):
     write_json(out_dir / "iteration_log.json", [{"version": f"v{i}"} for i in range(1, 16)])
 
 
+@pytest.fixture
+def experiment_llm_models(monkeypatch):
+    models = {
+        "CONTRAST1_HL": "test/contrast1",
+        "CONTRAST2_HL": "test/contrast2",
+        "ABLATION_HL": "test/ablation",
+        "CONTINUOUS_LEARNING_HL": "test/continual",
+        "VALRATIO_HL": "test/valratio",
+    }
+    for prefix, model in models.items():
+        monkeypatch.setenv(f"{prefix}_MODEL", model)
+    return models
+
+
+@pytest.mark.parametrize(
+    ("runner", "prefix", "filters"),
+    [
+        (contrast1_mhl, "CONTRAST1_HL", ["--datasets", "UKB", "--train-sizes", "10"]),
+        (contrast2_mhl, "CONTRAST2_HL", ["--datasets", "UKB", "--train-totals", "1000", "--ratios", "1:1"]),
+        (run_ablation, "ABLATION_HL", ["--dataset", "UKB", "--ablation", "U1_K0", "--train-size", "10"]),
+    ],
+)
+def test_mhl_runner_uses_its_own_env_or_cli_api_config(
+    tmp_path, monkeypatch, capsys, experiment_llm_models, runner, prefix, filters,
+):
+    source = tmp_path / "data.csv"
+    pd.DataFrame({"feature": np.arange(2200), "label": np.tile([0, 1], 1100)}).to_csv(source, index=False)
+    monkeypatch.setattr(runner, "DATASETS", (mhl.DatasetSpec("UKB", source, "label"),))
+    env_url = "https://experiment.example.invalid/v1"
+    cli_url = "https://cli.example.invalid/v1"
+    cli_key = "test-cli-api-key"
+    monkeypatch.setenv(f"{prefix}_BASE_URL", env_url)
+    monkeypatch.setenv(f"{prefix}_KEY_ENV", "TEST_EXPERIMENT_API_KEY")
+    monkeypatch.setenv(f"{prefix}_TEMPERATURE", "0.25")
+    monkeypatch.setenv(f"{prefix}_THINKING_STRENGTH", " Low ")
+    trained = []
+
+    def train(*, run_cfg, llm_cfg, **kwargs):
+        trained.append(llm_cfg)
+        assert llm_cfg.api_key_env == "TEST_EXPERIMENT_API_KEY"
+        assert llm_cfg.temperature == 0.25
+        _fake_mhl(run_cfg)
+
+    monkeypatch.setattr(mhl, "run_heuristic_learning", train)
+    root = tmp_path / "log"
+    command = [runner.__file__, "--output-root", str(root), *filters]
+    monkeypatch.setattr(sys, "argv", command)
+    runner.main()
+    command += ["--llm-model", "test/cli-override"]
+    monkeypatch.setattr(sys, "argv", [
+        *command, "--llm-base-url", cli_url, "--llm-api-key", cli_key, "--llm-thinking-strength", "high",
+    ])
+    runner.main()
+    monkeypatch.setattr(sys, "argv", [
+        *command, "--base-url", cli_url, "--api-key", "rotated-test-api-key", "--thinking-strength", "high",
+    ])
+    runner.main()
+    monkeypatch.setattr(sys, "argv", [
+        *command, "--base-url", cli_url, "--api-key", cli_key, "--thinking-strength", "max",
+    ])
+    runner.main()
+
+    assert [(cfg.base_url, cfg.model_name, cfg.api_key, cfg.thinking_strength) for cfg in trained] == [
+        (env_url, experiment_llm_models[prefix], None, "low"),
+        (cli_url, "test/cli-override", cli_key, "high"),
+        (cli_url, "test/cli-override", cli_key, "max"),
+    ]
+    completed = list(root.rglob("completed.json"))
+    assert len(completed) == 3
+    configs = [read_json(p.with_name("task_config.json"))["llm"] for p in completed]
+    assert {(cfg["base_url"], cfg["model_name"], cfg["thinking_strength"]) for cfg in configs} == {
+        (env_url, experiment_llm_models[prefix], "low"),
+        (cli_url, "test/cli-override", "high"),
+        (cli_url, "test/cli-override", "max"),
+    }
+    assert all("api_key" not in cfg for cfg in configs)
+    assert cli_key not in capsys.readouterr().out
+    assert all(cli_key not in path.read_text(encoding="utf-8") for path in root.rglob("*.json"))
+
+
 def test_ablation_defaults_to_balanced_disjoint_splits(tmp_path, monkeypatch):
     source = tmp_path / "imbalanced.csv"
     labels = [0] * 1200 + [1] * 1002
@@ -225,13 +307,19 @@ def test_ablation_defaults_to_balanced_disjoint_splits(tmp_path, monkeypatch):
     assert len(fit_rows) == 1
 
 
-def test_valratio_trains_once_and_only_repairs_the_missing_evaluation(tmp_path, monkeypatch):
+def test_valratio_trains_once_and_only_repairs_the_missing_evaluation(tmp_path, monkeypatch, experiment_llm_models):
     src = tmp_path / "data.csv"
     pd.DataFrame({"feature": np.arange(160), "label": np.tile([0, 1], 80)}).to_csv(src, index=False)
     monkeypatch.setattr(valratio, "CSV_PATH", src)
     training, evaluated = [], []
+    base_url = "https://valratio.example.invalid/v1"
+    api_key = "test-valratio-api-key"
 
-    def train(*, run_cfg, **kwargs):
+    def train(*, run_cfg, llm_cfg, **kwargs):
+        assert llm_cfg.model_name == experiment_llm_models["VALRATIO_HL"]
+        assert llm_cfg.base_url == base_url
+        assert llm_cfg.api_key == api_key
+        assert llm_cfg.thinking_strength == "medium"
         training.append(run_cfg.random_seed)
         _fake_mhl(run_cfg)
 
@@ -243,12 +331,14 @@ def test_valratio_trains_once_and_only_repairs_the_missing_evaluation(tmp_path, 
 
     monkeypatch.setattr(valratio, "run_heuristic_learning", train)
     monkeypatch.setattr(valratio, "predict_labels", count_eval)
-    kwargs = dict(
-        seed=38, output_root=tmp_path / "log", csv_out=None,
-        split_sizes={"train_total": 12, "test_total": 8, "mhl_val_total": 12, "val_ratio_total": 8},
-        iterations=15, model_path=None, check_split=False, rerun_existing=False,
-    )
-    report = valratio._run_seed(**kwargs)
+    root = tmp_path / "log"
+    monkeypatch.setattr(sys, "argv", [
+        valratio.__file__, "--output-root", str(root), "--seed", "38",
+        "--train-total", "12", "--test-total", "8", "--mhl-val-total", "12", "--val-ratio-total", "8",
+        "--llm-base-url", base_url, "--llm-api-key", api_key, "--llm-thinking-strength", "medium",
+    ])
+    valratio.main()
+    report = root / "valratio_hl_seed38.csv"
     out_dir = Path(pd.read_csv(report).loc[0, "out_dir"])
     assert training == [38]
     assert len(evaluated) == 8
@@ -256,7 +346,7 @@ def test_valratio_trains_once_and_only_repairs_the_missing_evaluation(tmp_path, 
 
     (out_dir / "predictions_ratio_1_8.csv").unlink()
     report.unlink()
-    valratio._run_seed(**kwargs)
+    valratio.main()
     assert training == [38]
     assert len(evaluated) == 1
     assert len(pd.read_csv(report)) == 7
@@ -279,16 +369,28 @@ def small_continual_data(tmp_path):
     )
 
 
-def test_continual_mhl_uses_the_current_stage1_for_its_seed(tmp_path, monkeypatch, small_continual_data):
+def test_continual_mhl_uses_the_current_stage1_for_its_seed(
+    tmp_path, monkeypatch, small_continual_data, experiment_llm_models,
+):
     settings = small_continual_data
     monkeypatch.setattr(continual, "get_default_experiment_settings", lambda: settings)
+    base_url = "https://continual.example.invalid/v1"
+    api_key = "test-continual-api-key"
     trained = []
 
-    def train(*, run_cfg, **kwargs):
+    def train(*, run_cfg, llm_cfg, **kwargs):
+        assert llm_cfg.model_name == experiment_llm_models["CONTINUOUS_LEARNING_HL"]
+        assert llm_cfg.base_url == base_url
+        assert llm_cfg.api_key == api_key
+        assert llm_cfg.thinking_strength == "high"
         trained.append(run_cfg.output_dir.parent.name)
         _fake_mhl(run_cfg)
 
-    def continue_training(*, continuous_cfg, **kwargs):
+    def continue_training(*, continuous_cfg, llm_cfg, **kwargs):
+        assert llm_cfg.model_name == experiment_llm_models["CONTINUOUS_LEARNING_HL"]
+        assert llm_cfg.base_url == base_url
+        assert llm_cfg.api_key == api_key
+        assert llm_cfg.thinking_strength == "high"
         trained.append(continuous_cfg.output_dir.parent.name)
         source_dir = continuous_cfg.drift.prev_hl_out_dir
         assert f"seed{continuous_cfg.random_seed}" in source_dir.parts
@@ -298,9 +400,14 @@ def test_continual_mhl_uses_the_current_stage1_for_its_seed(tmp_path, monkeypatc
     monkeypatch.setattr(continual, "run_heuristic_learning", train)
     monkeypatch.setattr(continual, "run_continuous_learning", continue_training)
     root = tmp_path / "log"
-    kwargs = {"output_root": root, "seeds": (36, 38)}
-    result = continual.run_hl_experiments_v2(stages=("stage2",), **kwargs)
-    assert len(result) == 2
+    llm_options = {"llm_base_url": base_url, "llm_api_key": api_key, "llm_thinking_strength": "high"}
+    kwargs = {"output_root": root, "seeds": (36, 38), **llm_options}
+    monkeypatch.setattr(sys, "argv", [
+        continual.__file__, "--output-root", str(root), "--stages", "stage2", "--seeds", "36", "38",
+        "--base-url", base_url, "--api-key", api_key, "--thinking-strength", "high",
+    ])
+    continual.main()
+    assert len(continual.results_report(root).read()) == 2
     assert trained == [continual.STAGE2_DIRECT, continual.STAGE2_DIRECT]
     trained.clear()
     result = continual.run_hl_experiments_v2(**kwargs)
@@ -312,11 +419,21 @@ def test_continual_mhl_uses_the_current_stage1_for_its_seed(tmp_path, monkeypatc
     continual.run_hl_experiments_v2(**kwargs)
     assert trained == []
     continual.run_hl_experiments_v2(
-        stages=("stage1",), output_root=root, seeds=(36,), rerun_existing=True
+        stages=("stage1",), output_root=root, seeds=(36,), rerun_existing=True, **llm_options,
     )
     result = continual.run_hl_experiments_v2(**kwargs)
     assert trained == [continual.STAGE1_DIRECT, continual.STAGE2_CONTINUAL]
     assert next(row.out_dir for row in result if row.stage == continual.STAGE2_CONTINUAL and row.seed == 36) != original
+
+    trained.clear()
+    mismatched_options = llm_options | {"llm_thinking_strength": "max"}
+    result = continual.run_hl_experiments_v2(
+        stages=("stage1-to-stage2",), seeds=(36,), output_root=root, **mismatched_options,
+    )
+    mismatched = next(row for row in result if row.stage == continual.STAGE2_CONTINUAL and row.seed == 36)
+    assert mismatched.status == "error"
+    assert "same LLM configuration" in mismatched.error
+    assert trained == []
 
 
 def test_continual_baseline_repairs_one_endpoint_without_training_again(tmp_path, monkeypatch, small_continual_data):

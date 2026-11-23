@@ -36,20 +36,21 @@ CORELS 1.1.29 从源码构建需要 C++ 工具链。若 Python 3.11、NumPy 2 �
 
 标签必须能转换为 `0/1`。测试集与验证集均要求每类至少 500 条，扣除两者后训练池还必须保留正、负样本。
 
-### HL 密钥
+### MHL 的 LLM 配置
 
 ```bash
 export DEEPSEEK_API_KEY="你的密钥"
 ```
 
-当前 HL 入口固定使用：
-
-| 配置 | 值 |
+| 环境变量 | 默认值 |
 | --- | --- |
-| API 地址 | `https://api.deepseek.com/v1` |
-| 密钥变量 | `DEEPSEEK_API_KEY` |
-| 模型 | `deepseek-v4-pro` |
-| 温度 | `0.0` |
+| `CONTRAST2_HL_BASE_URL` | `https://api.deepseek.com/v1` |
+| `CONTRAST2_HL_KEY_ENV` | `DEEPSEEK_API_KEY` |
+| `CONTRAST2_HL_MODEL` | `deepseek-v4-pro` |
+| `CONTRAST2_HL_TEMPERATURE` | `0.0` |
+| `CONTRAST2_HL_THINKING_STRENGTH` | API 默认 |
+
+`--llm-base-url`、`--llm-model`、`--llm-api-key` 和 `--llm-thinking-strength` 可分别指定本次请求的地址、模型、密钥和思考强度。省略密钥参数时，从 `CONTRAST2_HL_KEY_ENV` 指定的环境变量读取密钥。
 
 ## 实验设计
 

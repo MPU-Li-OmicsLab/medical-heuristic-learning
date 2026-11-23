@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
 import sys
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
@@ -19,12 +18,14 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from experiment.mhl import MHL_FILES, MODEL_FILE, final_version, mhl_configuration, predict_labels
+from experiment.mhl import (
+    MHL_FILES, MODEL_FILE, add_llm_options, final_version, mhl_configuration, predict_labels, resolve_llm_config,
+)
 from experiment.runtime import (
     MHL_ITERATIONS, CsvReport, TaskArtifacts, add_output_options, add_seed_options, artifact_hashes, artifacts_match,
     dataset_identity, file_lock, metric_cells, read_json, run_jobs, selected_seeds, write_json,
 )
-from hl.config import LLMConfig, RunConfig
+from hl.config import RunConfig
 from hl.metrics import compute_metrics
 from hl.model import load_model
 from hl.orchestrator import run_heuristic_learning
@@ -35,6 +36,7 @@ ROW_ID_COL = "__mhl_row_id__"
 DATASET_NAME = "UKB"
 CSV_PATH = REPO_ROOT / "data" / "UKB.csv"
 LABEL_COL = "label"
+LLM_ENV_PREFIX = "VALRATIO_HL"
 
 FIELD_NAMES = [
     "种子",
@@ -309,6 +311,10 @@ def _run_seed(
     model_path: Path | None,
     check_split: bool,
     rerun_existing: bool,
+    llm_model: str | None = None,
+    llm_base_url: str | None = None,
+    llm_api_key: str | None = None,
+    llm_thinking_strength: str | None = None,
 ) -> Path:
     @lru_cache(maxsize=1)
     def splits() -> dict:
@@ -325,12 +331,12 @@ def _run_seed(
             write_json(check_dir / SPLIT_MANIFEST, data["manifest"])
         return check_dir
 
-    llm_cfg = LLMConfig(
-        base_url=os.getenv("VALRATIO_HL_BASE_URL", "https://api.deepseek.com/v1"),
-        api_key_env=os.getenv("VALRATIO_HL_KEY_ENV", "DEEPSEEK_API_KEY"),
-        model_name=os.getenv("VALRATIO_HL_MODEL", "deepseek-v4-pro"),
-        temperature=float(os.getenv("VALRATIO_HL_TEMPERATURE", "0.0")),
-    )
+    llm_cfg = None
+    if model_path is None:
+        llm_cfg = resolve_llm_config(
+            LLM_ENV_PREFIX, llm_model, base_url=llm_base_url, api_key=llm_api_key,
+            thinking_strength=llm_thinking_strength,
+        )
     run_cfg = RunConfig(
         iterations=iterations,
         task_description=(
@@ -357,7 +363,7 @@ def _run_seed(
             "protocol": "validation_ratio_sweep", "seed": seed, "source": dataset_identity(CSV_PATH),
             "label_col": LABEL_COL, "split_sizes": split_sizes, "ratios": [ratio.name for ratio in DEFAULT_RATIOS],
             "source_model": source_model,
-            **(mhl_configuration(run_cfg, llm_cfg) if model_path is None else {}),
+            **(mhl_configuration(run_cfg, llm_cfg) if llm_cfg is not None else {}),
         },
         (*(MHL_FILES if model_path is None else (MODEL_FILE,)), SPLIT_MANIFEST),
         (
@@ -374,6 +380,7 @@ def _run_seed(
         if model_path is not None:
             copyfile(model_path, out_dir / MODEL_FILE)
             return
+        assert llm_cfg is not None
         run_heuristic_learning(
             train_df=data["train_raw"].drop(columns=[ROW_ID_COL]),
             val_df=data["mhl_val_raw"].drop(columns=[ROW_ID_COL]),
@@ -435,6 +442,7 @@ def main() -> None:
     parser.add_argument("--check-split", action="store_true", help="Build and verify the frozen splits")
     parser.add_argument("--csv-out", type=Path, help="Write results to a custom CSV")
     parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent seeds")
+    add_llm_options(parser, LLM_ENV_PREFIX)
     add_seed_options(parser, (42,))
     add_output_options(parser, SCRIPT_DIR / "log")
     args = parser.parse_args()
@@ -450,6 +458,8 @@ def main() -> None:
             },
             iterations=args.iterations, model_path=args.model_path.resolve() if args.model_path else None,
             check_split=args.check_split, rerun_existing=args.rerun_existing,
+            llm_model=args.llm_model, llm_base_url=args.llm_base_url, llm_api_key=args.llm_api_key,
+            llm_thinking_strength=args.llm_thinking_strength,
         )
         for seed in selected_seeds(args)
     )

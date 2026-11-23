@@ -50,13 +50,21 @@ CUDA_VISIBLE_DEVICES=0 uv run python \
 
 数据中不能预先存在保留字段 `__continuous_row_id__`。脚本会按原始行顺序创建该字段，用于验证各阶段源行不重叠。
 
-### HL 密钥
+### MHL 的 LLM 配置
 
 ```bash
 export DEEPSEEK_API_KEY="你的密钥"
 ```
 
-当前 HL 入口固定使用 `https://api.deepseek.com/v1`、模型 `deepseek-v4-pro`、温度 `0.0` 和密钥变量 `DEEPSEEK_API_KEY`。
+| 环境变量 | 默认值 |
+| --- | --- |
+| `CONTINUOUS_LEARNING_HL_BASE_URL` | `https://api.deepseek.com/v1` |
+| `CONTINUOUS_LEARNING_HL_KEY_ENV` | `DEEPSEEK_API_KEY` |
+| `CONTINUOUS_LEARNING_HL_MODEL` | `deepseek-v4-pro` |
+| `CONTINUOUS_LEARNING_HL_TEMPERATURE` | `0.0` |
+| `CONTINUOUS_LEARNING_HL_THINKING_STRENGTH` | API 默认 |
+
+`--llm-base-url`、`--llm-model`、`--llm-api-key` 和 `--llm-thinking-strength` 可分别指定本次请求的地址、模型、密钥和思考强度。省略密钥参数时，从 `CONTINUOUS_LEARNING_HL_KEY_ENV` 指定的环境变量读取密钥。
 
 ## 两阶段数据协议
 
@@ -265,7 +273,7 @@ uv run python \
   --seeds 42
 ```
 
-这种调用要求同一种子的 Stage 1 产物完整，包含最终规则、预测、指标、清单和两份探测产物。脚本在调用 LLM 前校验依赖，可从完整产物恢复缺失的 Stage 1 汇总行。
+这种调用要求同一种子、同一 LLM 配置的 Stage 1 产物完整，包含最终规则、预测、指标、清单和两份探测产物。脚本在调用 LLM 前校验依赖，可从完整产物恢复缺失的 Stage 1 汇总行。
 
 ### 阶段参数及别名
 

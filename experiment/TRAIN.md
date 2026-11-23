@@ -2,6 +2,8 @@
 
 在仓库根目录运行。先执行 `uv sync`，并配置各 MHL 入口所需的 API 密钥。
 
+contrast1、contrast2、ablation、持续学习和 valratio 的 MHL 命令均可独立配置 API，参见下方示例。
+
 ```bash
 seeds=(36 38 40 42 44 46 48 50 52 54)
 mhl_workers=3
@@ -33,3 +35,20 @@ uv run python experiment/continuous_learning/run_continuous_learning_baselines_v
 # 持续学习 运行 MHL 的三个端点，比较规则继承与从头训练
 uv run python experiment/continuous_learning/run_continuous_learning_hl_v2.py --seeds "${seeds[@]}" --workers "$mhl_workers"
 ```
+
+## contrast2 MHL 完整配置示例
+
+在当前 shell 中设置 `DEEPSEEK_API_KEY` 为你的 API 密钥。
+
+```bash
+# 指定 DeepSeek API 地址、模型、密钥和思考强度，运行十个种子的 contrast2 MHL 实验
+uv run python experiment/contrast2/run_contrast2_hl.py \
+  --llm-base-url https://api.deepseek.com/v1 \
+  --llm-model deepseek-v4-flash \
+  --llm-api-key "$DEEPSEEK_API_KEY" \
+  --llm-thinking-strength high \
+  --seeds 36 38 40 42 44 46 48 50 52 54 \
+  --workers 3
+```
+
+`--llm-thinking-strength` 可选 `low`、`medium`、`high`、`xhigh` 或 `max`。

@@ -11,14 +11,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from experiment.contrast2.run_contrast2 import RATIOS, TRAIN_TOTALS, RatioSpec
-from experiment.mhl import DATASETS, DEFAULT_LLM, DatasetSpec, run_tabular_mhl
+from experiment.mhl import DATASETS, DatasetSpec, add_llm_options, resolve_llm_config, run_tabular_mhl
 from experiment.runtime import (
     CONFUSION_COLUMNS, METRIC_COLUMNS, MHL_ITERATIONS, CsvReport, add_output_options, add_seed_options,
     run_jobs, selected_seeds,
 )
-from hl.config import RunConfig
+from hl.config import LLMConfig, RunConfig
 
 
+LLM_ENV_PREFIX = "CONTRAST2_HL"
 FIELDNAMES = (
     "模型", "数据集", "训练集数据量", "训练集正负比", *METRIC_COLUMNS, *CONFUSION_COLUMNS, "status", "error", "out_dir",
 )
@@ -26,7 +27,8 @@ RATIO_ORDER = {ratio.name: index for index, ratio in enumerate(RATIOS)}
 
 
 def _run_one(
-    *, dataset: DatasetSpec, seed: int, total: int, ratio: RatioSpec, output_root: Path, rerun_existing: bool,
+    *, dataset: DatasetSpec, seed: int, total: int, ratio: RatioSpec,
+    output_root: Path, llm_cfg: LLMConfig, rerun_existing: bool,
 ) -> Path:
     row_key = {
         "模型": f"HL({ratio.name})", "数据集": dataset.name, "训练集数据量": total, "训练集正负比": ratio.name,
@@ -50,7 +52,7 @@ def _run_one(
             ),
             random_seed=seed,
         ),
-        llm_cfg=DEFAULT_LLM,
+        llm_cfg=llm_cfg,
         row_key=row_key,
         report=report,
         rerun_existing=rerun_existing,
@@ -67,12 +69,19 @@ def run_contrast2_hl(
     train_totals: tuple[int, ...] = TRAIN_TOTALS,
     ratios: tuple[RatioSpec, ...] = RATIOS,
     rerun_existing: bool = False,
+    llm_model: str | None = None,
+    llm_base_url: str | None = None,
+    llm_api_key: str | None = None,
+    llm_thinking_strength: str | None = None,
 ) -> tuple[Path, ...]:
     output_root = output_root.resolve()
+    llm_cfg = resolve_llm_config(
+        LLM_ENV_PREFIX, llm_model, base_url=llm_base_url, api_key=llm_api_key, thinking_strength=llm_thinking_strength,
+    )
     jobs = (
         partial(
             _run_one, dataset=dataset, seed=seed, total=total, ratio=ratio, output_root=output_root,
-            rerun_existing=rerun_existing,
+            llm_cfg=llm_cfg, rerun_existing=rerun_existing,
         )
         for dataset in DATASETS if dataset.name in datasets
         for total in dict.fromkeys(train_totals)
@@ -89,6 +98,7 @@ def main() -> None:
     parser.add_argument("--train-totals", nargs="+", type=int, choices=TRAIN_TOTALS, default=TRAIN_TOTALS)
     ratio_map = {ratio.name: ratio for ratio in RATIOS}
     parser.add_argument("--ratios", nargs="+", choices=ratio_map, default=tuple(ratio_map))
+    add_llm_options(parser, LLM_ENV_PREFIX)
     add_seed_options(parser, (42,))
     add_output_options(parser, SCRIPT_DIR / "log")
     args = parser.parse_args()
@@ -96,6 +106,8 @@ def main() -> None:
         seeds=selected_seeds(args), workers=args.workers, output_root=args.output_root,
         datasets=tuple(args.datasets), train_totals=tuple(args.train_totals),
         ratios=tuple(ratio_map[name] for name in args.ratios), rerun_existing=args.rerun_existing,
+        llm_model=args.llm_model, llm_base_url=args.llm_base_url, llm_api_key=args.llm_api_key,
+        llm_thinking_strength=args.llm_thinking_strength,
     ):
         print(f"contrast2_hl_csv={path}", flush=True)
 

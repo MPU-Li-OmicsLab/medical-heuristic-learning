@@ -11,21 +11,23 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from experiment.mhl import DATASETS, DEFAULT_LLM, DatasetSpec, run_tabular_mhl
+from experiment.mhl import DATASETS, DatasetSpec, add_llm_options, resolve_llm_config, run_tabular_mhl
 from experiment.runtime import (
     METRIC_COLUMNS, MHL_ITERATIONS, CsvReport, add_output_options, add_seed_options, file_lock, read_json,
     run_jobs, selected_seeds, write_json,
 )
-from hl.config import RunConfig
+from hl.config import LLMConfig, RunConfig
 
 
+LLM_ENV_PREFIX = "ABLATION_HL"
 ABLATIONS = {"U1_K1": (True, True), "U1_K0": (True, False), "U0_K1": (False, True), "U0_K0": (False, False)}
 TRAIN_SIZES = (3000, 1000, 100, 10)
 FIELDNAMES = ("数据集", "U", "K", "训练集规模", *METRIC_COLUMNS, "final_version", "status", "out_dir", "error")
 
 
 def _run_one(
-    *, dataset: DatasetSpec, ablation: str, size: int, seed: int, output_root: Path, rerun_existing: bool,
+    *, dataset: DatasetSpec, ablation: str, size: int, seed: int,
+    output_root: Path, llm_cfg: LLMConfig, rerun_existing: bool,
 ) -> Path:
     univariate, knowledge = ABLATIONS[ablation]
     row_key = {"数据集": dataset.name, "U": int(univariate), "K": int(knowledge), "训练集规模": size}
@@ -52,7 +54,7 @@ def _run_one(
             task_description=task_description,
             random_seed=seed,
         ),
-        llm_cfg=DEFAULT_LLM,
+        llm_cfg=llm_cfg,
         row_key=row_key,
         report=report,
         rerun_existing=rerun_existing,
@@ -69,12 +71,19 @@ def run_ablation(
     ablation: str | None = None,
     train_size: int | None = None,
     rerun_existing: bool = False,
+    llm_model: str | None = None,
+    llm_base_url: str | None = None,
+    llm_api_key: str | None = None,
+    llm_thinking_strength: str | None = None,
 ) -> tuple[Path, ...]:
     output_root = output_root.resolve()
+    llm_cfg = resolve_llm_config(
+        LLM_ENV_PREFIX, llm_model, base_url=llm_base_url, api_key=llm_api_key, thinking_strength=llm_thinking_strength,
+    )
     jobs = (
         partial(
             _run_one, dataset=ds, ablation=cfg, size=size, seed=seed,
-            output_root=output_root, rerun_existing=rerun_existing,
+            output_root=output_root, llm_cfg=llm_cfg, rerun_existing=rerun_existing,
         )
         for ds in DATASETS if dataset is None or ds.name == dataset
         for cfg in ABLATIONS if ablation is None or cfg == ablation
@@ -92,10 +101,16 @@ def run_all(
     dataset: str | None = None,
     ablation: str | None = None,
     train_size: int | None = None,
+    llm_model: str | None = None,
+    llm_base_url: str | None = None,
+    llm_api_key: str | None = None,
+    llm_thinking_strength: str | None = None,
 ) -> None:
     run_ablation(
         output_root=base_output_dir, seeds=(seed,), workers=workers,
         dataset=dataset, ablation=ablation, train_size=train_size,
+        llm_model=llm_model, llm_base_url=llm_base_url, llm_api_key=llm_api_key,
+        llm_thinking_strength=llm_thinking_strength,
     )
 
 
@@ -118,6 +133,7 @@ def main() -> None:
     parser.add_argument("--ablation", choices=ABLATIONS)
     parser.add_argument("--train-size", type=int, choices=TRAIN_SIZES)
     parser.add_argument("--runs", type=int, help="Generate and persist this many random seeds under the output root")
+    add_llm_options(parser, LLM_ENV_PREFIX)
     add_seed_options(parser, ())
     add_output_options(parser, SCRIPT_DIR / "log")
     args = parser.parse_args()
@@ -130,6 +146,8 @@ def main() -> None:
         output_root=args.output_root, seeds=seeds or (42,), workers=args.workers,
         dataset=args.dataset, ablation=args.ablation, train_size=args.train_size,
         rerun_existing=args.rerun_existing,
+        llm_model=args.llm_model, llm_base_url=args.llm_base_url, llm_api_key=args.llm_api_key,
+        llm_thinking_strength=args.llm_thinking_strength,
     ):
         print(f"ablation_csv={path}", flush=True)
 

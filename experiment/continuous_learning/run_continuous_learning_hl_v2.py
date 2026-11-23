@@ -17,12 +17,14 @@ from experiment.continuous_learning.continuous_learning_experiment_common import
     STAGE2_CONTINUAL, STAGE2_DIRECT, ModelStageResult, build_stage2_drift_template, get_default_experiment_settings,
     make_stage2_drift, prepare_seed, result_row, results_report, seed_configuration, stage_bundle_manifest,
 )
-from experiment.mhl import DEFAULT_LLM, MHL_FILES, MODEL_FILE, mhl_configuration, predict_labels
+from experiment.mhl import (
+    MHL_FILES, MODEL_FILE, add_llm_options, mhl_configuration, predict_labels, resolve_llm_config,
+)
 from experiment.runtime import (
     MHL_ITERATIONS, TaskArtifacts, add_output_options, add_seed_options, artifact_hashes, file_lock, read_json,
     run_jobs, selected_seeds, write_json,
 )
-from hl.config import RunConfig
+from hl.config import LLMConfig, RunConfig
 from hl.continuous_learning import ContinuousLearningConfig, run_continuous_learning
 from hl.metrics import compute_metrics
 from hl.model import load_model
@@ -30,6 +32,7 @@ from hl.orchestrator import run_heuristic_learning
 
 
 RESULTS_PATH = OUTPUT_ROOT / RESULTS_FILENAME
+LLM_ENV_PREFIX = "CONTINUOUS_LEARNING_HL"
 STAGE1_PROBES = ("probe_univariate_results.csv", "probe_knowledge.md")
 
 STAGE_ALIASES = {
@@ -97,7 +100,8 @@ def _validate_run_id(run_id: str) -> str:
 
 
 def _run_seed(
-    *, seed: int, stages: tuple[str, ...], output_root: Path, rerun_existing: bool, run_label: str,
+    *, seed: int, stages: tuple[str, ...], output_root: Path, llm_cfg: LLMConfig,
+    rerun_existing: bool, run_label: str,
 ) -> None:
     settings = get_default_experiment_settings()
     configuration = seed_configuration(settings, seed)
@@ -116,7 +120,7 @@ def _run_seed(
             seed_root / stage,
             {
                 "protocol": "continuous_mhl_v2", "frozen_data": configuration, "stage": stage,
-                "stage1_source": source, **mhl_configuration(cfg, DEFAULT_LLM),
+                "stage1_source": source, **mhl_configuration(cfg, llm_cfg),
             },
             training,
             ("predictions.csv", "metrics.json", _manifest_name(stage)),
@@ -155,8 +159,10 @@ def _run_seed(
                 task = stage_task(stage, cfg, None)
             row_key = {"模型": "HL", "数据集": settings.dataset.name, "seed": seed, "阶段": stage}
             task.run(
-                train=partial(_train_stage, stage=stage, cfg=cfg, data=data),
-                evaluate=partial(_evaluate_stage, stage=stage, cfg=cfg, data=data, key=row_key, source=source),
+                train=partial(_train_stage, stage=stage, cfg=cfg, data=data, llm_cfg=llm_cfg),
+                evaluate=partial(
+                    _evaluate_stage, stage=stage, cfg=cfg, data=data, key=row_key, source=source, llm_cfg=llm_cfg,
+                ),
                 report=report,
                 row_keys=[row_key],
                 rerun_existing=rerun_existing,
@@ -168,10 +174,11 @@ def _manifest_name(stage: str) -> str:
     return "continuation_manifest.json" if stage == STAGE2_CONTINUAL else "run_manifest.json"
 
 
-def _train_stage(out_dir: Path, *, stage: str, cfg, data) -> None:
+def _train_stage(out_dir: Path, *, stage: str, cfg, data, llm_cfg: LLMConfig) -> None:
     if stage == STAGE2_CONTINUAL and cfg.drift.prev_hl_out_dir is None:
         raise FileNotFoundError(
-            f"Missing compatible Stage 1 artifacts for seed={cfg.random_seed}. Run --stages stage1 first."
+            f"Missing compatible Stage 1 artifacts for seed={cfg.random_seed}. "
+            "Run --stages stage1 with the same LLM configuration first."
         )
     stage1, stage2, frozen = data()
     bundle = stage1 if stage == STAGE1_DIRECT else stage2
@@ -179,16 +186,18 @@ def _train_stage(out_dir: Path, *, stage: str, cfg, data) -> None:
     if stage == STAGE2_CONTINUAL:
         run_continuous_learning(
             train_df=bundle.train_df, val_df=bundle.val_df, label_col=bundle.label_col,
-            continuous_cfg=replace(cfg, output_dir=out_dir), llm_cfg=DEFAULT_LLM,
+            continuous_cfg=replace(cfg, output_dir=out_dir), llm_cfg=llm_cfg,
         )
     else:
         run_heuristic_learning(
             train_df=bundle.train_df, val_df=bundle.val_df, label_col=bundle.label_col,
-            run_cfg=replace(cfg, output_dir=out_dir), llm_cfg=DEFAULT_LLM,
+            run_cfg=replace(cfg, output_dir=out_dir), llm_cfg=llm_cfg,
         )
 
 
-def _evaluate_stage(out_dir: Path, *, stage: str, cfg, data, key: dict, source: dict | None) -> list[dict]:
+def _evaluate_stage(
+    out_dir: Path, *, stage: str, cfg, data, key: dict, source: dict | None, llm_cfg: LLMConfig,
+) -> list[dict]:
     stage1, stage2, frozen = data()
     saved = read_json(out_dir / "stage_data_manifest.json")
     data_stage = "stage1" if stage == STAGE1_DIRECT else "stage2"
@@ -222,7 +231,7 @@ def _evaluate_stage(out_dir: Path, *, stage: str, cfg, data, key: dict, source: 
         "prediction_threshold": 0.5,
         "test_rows": len(y_pred),
         "final_model_path": str(model_path),
-        "llm": mhl_configuration(cfg, DEFAULT_LLM)["llm"],
+        "llm": mhl_configuration(cfg, llm_cfg)["llm"],
         "iterations": cfg.iterations,
         "iterations_executed": len(read_json(out_dir / "iteration_log.json")),
         "continuation_strategy": "hl_drift_aware_rule_adaptation" if continual else "none_random_initialization",
@@ -246,14 +255,21 @@ def run_hl_experiments_v2(
     workers: int = 1,
     output_root: Path = OUTPUT_ROOT,
     rerun_existing: bool = False,
+    llm_model: str | None = None,
+    llm_base_url: str | None = None,
+    llm_api_key: str | None = None,
+    llm_thinking_strength: str | None = None,
 ) -> list[ModelStageResult]:
     output_root = output_root.resolve()
     run_label = _validate_run_id(run_id) if run_id is not None else ""
     stages = _parse_stages(list(stages))
+    llm_cfg = resolve_llm_config(
+        LLM_ENV_PREFIX, llm_model, base_url=llm_base_url, api_key=llm_api_key, thinking_strength=llm_thinking_strength,
+    )
     jobs = (
         partial(
             _run_seed, seed=seed, stages=stages, output_root=output_root,
-            rerun_existing=rerun_existing, run_label=run_label,
+            llm_cfg=llm_cfg, rerun_existing=rerun_existing, run_label=run_label,
         )
         for seed in dict.fromkeys(seeds)
     )
@@ -270,12 +286,15 @@ def main() -> None:
     )
     parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent seeds")
     parser.add_argument("--run-id", help="Optional label appended to new attempt directories")
+    add_llm_options(parser, LLM_ENV_PREFIX)
     add_seed_options(parser, DEFAULT_SEEDS)
     add_output_options(parser, OUTPUT_ROOT)
     args = parser.parse_args()
     run_hl_experiments_v2(
         stages=_parse_stages(args.stages), seeds=selected_seeds(args), run_id=args.run_id,
         workers=args.workers, output_root=args.output_root, rerun_existing=args.rerun_existing,
+        llm_model=args.llm_model, llm_base_url=args.llm_base_url, llm_api_key=args.llm_api_key,
+        llm_thinking_strength=args.llm_thinking_strength,
     )
     print(f"continuous_results_csv={results_report(args.output_root.resolve()).path}", flush=True)
 

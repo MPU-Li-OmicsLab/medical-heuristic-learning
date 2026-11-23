@@ -33,7 +33,7 @@ uv sync --no-dev
 标签会转换为整数 `0/1`。UKB 当前包含约 148k 负例和 37k 正例，
 足以支撑本实验的互不重叠抽样。
 
-### MHL 密钥
+### MHL 的 LLM 配置
 
 ```bash
 export DEEPSEEK_API_KEY="你的密钥"
@@ -48,6 +48,9 @@ export DEEPSEEK_API_KEY="你的密钥"
 | `VALRATIO_HL_KEY_ENV` | `DEEPSEEK_API_KEY` |
 | `VALRATIO_HL_MODEL` | `deepseek-v4-pro` |
 | `VALRATIO_HL_TEMPERATURE` | `0.0` |
+| `VALRATIO_HL_THINKING_STRENGTH` | API 默认 |
+
+`--llm-base-url`、`--llm-model`、`--llm-api-key` 和 `--llm-thinking-strength` 可分别指定本次请求的地址、模型、密钥和思考强度。省略密钥参数时，从 `VALRATIO_HL_KEY_ENV` 指定的环境变量读取密钥。
 
 ## 数据划分设计
 

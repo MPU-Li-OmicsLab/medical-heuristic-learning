@@ -1,9 +1,11 @@
-"""Shared data preparation and held-out evaluation for tabular MHL experiments."""
+"""Shared LLM configuration, data preparation and evaluation for MHL experiments."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+from argparse import ArgumentParser
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -12,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from experiment.runtime import CsvReport, TaskArtifacts, dataset_identity, metric_cells, read_json, write_json
-from hl.config import LLMConfig, RunConfig
+from hl.config import THINKING_STRENGTH_LEVELS, LLMConfig, RunConfig
 from hl.metrics import compute_metrics
 from hl.model import load_model
 from hl.orchestrator import run_heuristic_learning
@@ -20,7 +22,7 @@ from hl.utils.io import write_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LLM = LLMConfig(temperature=0.0)
+_DEFAULT_LLM = LLMConfig(temperature=0.0)
 ROW_ID_COL = "__source_row_id__"
 MODEL_FILE = "final_heuristic_model.py"
 MHL_FILES = (MODEL_FILE, "iteration_log.json")
@@ -43,6 +45,61 @@ DATASETS = (
     DatasetSpec("UKB", REPO_ROOT / "data" / "UKB.csv", "label"),
     DatasetSpec("YHD", REPO_ROOT / "data" / "YHD_bicarbonate.csv", "hospital_expire_flag"),
 )
+
+
+def add_llm_options(parser: ArgumentParser, env_prefix: str) -> None:
+    options = parser.add_argument_group("LLM API")
+    options.add_argument(
+        "--llm-base-url", "--base-url", metavar="URL", help=f"API base URL, overriding {env_prefix}_BASE_URL"
+    )
+    options.add_argument("--llm-model", metavar="MODEL", help=f"LLM API model name, overriding {env_prefix}_MODEL")
+    options.add_argument(
+        "--llm-api-key", "--api-key", metavar="KEY", help=f"API key, overriding the key read via {env_prefix}_KEY_ENV"
+    )
+    options.add_argument(
+        "--llm-thinking-strength", "--thinking-strength", choices=THINKING_STRENGTH_LEVELS,
+        help=f"Reasoning effort, overriding {env_prefix}_THINKING_STRENGTH",
+    )
+
+
+def resolve_llm_config(
+    env_prefix: str,
+    model_name: str | None = None,
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    thinking_strength: str | None = None,
+) -> LLMConfig:
+    if model_name is None:
+        model_name = os.getenv(f"{env_prefix}_MODEL", _DEFAULT_LLM.model_name)
+    model_name = model_name.strip()
+    if not model_name:
+        raise ValueError(f"Specify a nonempty model name via --llm-model or {env_prefix}_MODEL")
+    if base_url is None:
+        base_url = os.getenv(f"{env_prefix}_BASE_URL", _DEFAULT_LLM.base_url)
+    base_url = base_url.strip()
+    if not base_url:
+        raise ValueError(f"Specify a nonempty API base URL via --llm-base-url or {env_prefix}_BASE_URL")
+    if api_key is not None and not api_key.strip():
+        raise ValueError("Specify a nonempty API key via --llm-api-key")
+    if thinking_strength is None:
+        thinking_strength = os.getenv(f"{env_prefix}_THINKING_STRENGTH", _DEFAULT_LLM.thinking_strength)
+    if thinking_strength is not None:
+        thinking_strength = thinking_strength.strip().lower()
+        if thinking_strength not in THINKING_STRENGTH_LEVELS:
+            allowed = ", ".join(THINKING_STRENGTH_LEVELS)
+            raise ValueError(
+                f"Set --llm-thinking-strength or {env_prefix}_THINKING_STRENGTH to one of {allowed}"
+            )
+    return replace(
+        _DEFAULT_LLM,
+        base_url=base_url,
+        api_key=api_key,
+        api_key_env=os.getenv(f"{env_prefix}_KEY_ENV", _DEFAULT_LLM.api_key_env),
+        model_name=model_name,
+        temperature=float(os.getenv(f"{env_prefix}_TEMPERATURE", str(_DEFAULT_LLM.temperature))),
+        thinking_strength=thinking_strength,
+    )
 
 
 def mhl_configuration(run_cfg, llm_cfg: LLMConfig) -> dict:

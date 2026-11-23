@@ -43,14 +43,15 @@ uv sync --no-dev
 export DEEPSEEK_API_KEY="你的密钥"
 ```
 
-消融实验的 LLM 配置如下。
-
-| 配置 | 值 |
+| 环境变量 | 默认值 |
 | --- | --- |
-| API 地址 | `https://api.deepseek.com/v1` |
-| 密钥变量 | `DEEPSEEK_API_KEY` |
-| 模型 | `deepseek-v4-pro` |
-| 温度 | `0.0` |
+| `ABLATION_HL_BASE_URL` | `https://api.deepseek.com/v1` |
+| `ABLATION_HL_KEY_ENV` | `DEEPSEEK_API_KEY` |
+| `ABLATION_HL_MODEL` | `deepseek-v4-pro` |
+| `ABLATION_HL_TEMPERATURE` | `0.0` |
+| `ABLATION_HL_THINKING_STRENGTH` | API 默认 |
+
+`--llm-base-url`、`--llm-model`、`--llm-api-key` 和 `--llm-thinking-strength` 可分别指定本次请求的地址、模型、密钥和思考强度。省略密钥参数时，从 `ABLATION_HL_KEY_ENV` 指定的环境变量读取密钥。
 
 即使 `U=0` 且 `K=0`，初始规则生成和规则迭代仍然需要 LLM，因此四种消融配置都必须提供有效密钥。
 
