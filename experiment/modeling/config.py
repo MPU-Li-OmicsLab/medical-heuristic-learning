@@ -1,7 +1,7 @@
 """对比模型名称与固定超参数。
 
-本文件是三个实验共享的模型配置单一来源。类别比例由实验脚本在训练前
-构造，本文件中的模型不得启用 class_weight、sample_weight 或加权采样。
+对比实验共享普通模型的固定参数。Contrast2 另有一组显式启用
+估计器类别平衡机制的模型。
 """
 
 from __future__ import annotations
@@ -31,6 +31,32 @@ EXPERIMENT_MODEL_NAMES = ALL_MODEL_NAMES
 DEEPTAB_MODEL_NAMES = ("FT-Transformer", "ResNet")
 PRIOR_CASCADE_MODEL_NAMES = NEW_MODEL_NAMES
 EXPERIMENT_SEEDS = (36, 40, 42)
+
+BALANCE_SUFFIX = "-Balance"
+BALANCE_METHODS = {
+    "LogisticRegression": "class_weight",
+    "DecisionTree": "class_weight",
+    "XGBoost": "scale_pos_weight",
+    "LightGBM": "is_unbalance",
+    "FT-Transformer": "balanced_sampler",
+    "ResNet": "balanced_sampler",
+}
+CONTRAST2_MODEL_NAMES = ALL_MODEL_NAMES + tuple(name + BALANCE_SUFFIX for name in BALANCE_METHODS)
+
+
+def model_base_name(model_name: str) -> str:
+    return model_name.removesuffix(BALANCE_SUFFIX)
+
+
+def balance_parameters(model_name: str, class_counts: dict[int, int]) -> dict:
+    if not model_name.endswith(BALANCE_SUFFIX):
+        return {}
+    mechanism = BALANCE_METHODS[model_base_name(model_name)]
+    if mechanism == "class_weight":
+        return {mechanism: "balanced"}
+    if mechanism == "scale_pos_weight":
+        return {mechanism: class_counts[0] / class_counts[1]}
+    return {mechanism: True}
 
 STANDARD_MODEL_PARAMS = {
     "LogisticRegression": {
@@ -152,15 +178,17 @@ DEEPTAB_TRAINER_PARAMS = {
 }
 
 
-def parse_model_names(value: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
+def parse_model_names(
+    value: str | list[str] | tuple[str, ...], *, available: tuple[str, ...] = ALL_MODEL_NAMES
+) -> tuple[str, ...]:
     """Parse CLI model selection while keeping the canonical model order."""
 
     if isinstance(value, str):
-        requested = ALL_MODEL_NAMES if value.strip().lower() == "all" else tuple(x.strip() for x in value.split(",") if x.strip())
+        requested = available if value.strip().lower() == "all" else tuple(x.strip() for x in value.split(",") if x.strip())
     else:
         requested = tuple(value)
-    unknown = sorted(set(requested) - set(ALL_MODEL_NAMES))
+    unknown = sorted(set(requested) - set(available))
     if unknown:
-        raise ValueError(f"Unknown model names: {unknown}; expected one of {ALL_MODEL_NAMES}")
+        raise ValueError(f"Unknown model names: {unknown}; expected one of {available}")
     selected = set(requested)
-    return tuple(name for name in ALL_MODEL_NAMES if name in selected)
+    return tuple(name for name in available if name in selected)

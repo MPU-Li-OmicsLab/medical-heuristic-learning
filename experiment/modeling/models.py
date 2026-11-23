@@ -31,8 +31,9 @@ def build_model(
     checkpoint_dir: Path | None = None,
     variant: str = "standard",
     stage: int = 1,
+    balance_params: dict[str, Any] | None = None,
 ) -> tuple[str, Any]:
-    """Build one model with automatic class balancing explicitly disabled."""
+    """Build an estimator with the selected native class-balance parameters."""
 
     if model_name not in ALL_MODEL_NAMES:
         raise ValueError(f"Unknown model: {model_name}")
@@ -41,6 +42,9 @@ def build_model(
 
     params_source = CONTINUOUS_MODEL_PARAMS if variant == "continuous" else STANDARD_MODEL_PARAMS
     params = deepcopy(params_source.get(model_name, STANDARD_MODEL_PARAMS.get(model_name, {})))
+    params.update(balance_params or {})
+    if params.get("is_unbalance"):
+        params.pop("scale_pos_weight")
 
     if model_name == "LogisticRegression":
         return "sklearn", LogisticRegression(random_state=seed, **params)

@@ -27,6 +27,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from hl.metrics import compute_metrics
 
+from .config import CONTRAST2_MODEL_NAMES, DEEPTAB_MODEL_NAMES, balance_parameters, model_base_name
 from .models import build_model
 
 
@@ -169,7 +170,7 @@ def fit_model(
     stage: int = 1,
     continue_from: FittedModel | None = None,
 ) -> FittedModel:
-    """Fit one model without sample weights or model-level class balancing."""
+    """Fit a selected baseline on the provided training rows."""
 
     x_train = train_df.drop(columns=[label_col]).copy()
     y_train = train_df[label_col].astype(int).to_numpy()
@@ -179,13 +180,21 @@ def fit_model(
     if set(labels.tolist()) != {0, 1}:
         raise ValueError(f"Training labels must contain 0 and 1, got {labels.tolist()}")
 
+    if model_name not in CONTRAST2_MODEL_NAMES:
+        raise ValueError(f"Unknown model: {model_name}")
+    class_counts = dict(zip(labels.tolist(), counts.tolist(), strict=True))
+    native_balance = balance_parameters(model_name, class_counts)
+    if native_balance and (variant != "standard" or continue_from is not None):
+        raise ValueError("Balance models require a standalone standard fit")
+    base_name = model_base_name(model_name)
     family, estimator = build_model(
-        model_name,
+        base_name,
         seed,
         train_size=len(train_df),
         checkpoint_dir=checkpoint_dir,
         variant=variant,
         stage=stage,
+        balance_params={key: value for key, value in native_balance.items() if key != "balanced_sampler"},
     )
     if continue_from is not None and model_name in {"LogisticRegression", "MLP"}:
         if continue_from.model_name != model_name or continue_from.family != "sklearn":
@@ -204,7 +213,7 @@ def fit_model(
             y_val=y_val,
             random_state=seed,
             class_weight=None,
-            balanced_sampler=False,
+            balanced_sampler=bool(native_balance.get("balanced_sampler")),
             sample_weight=None,
             loss_fct="bce",
             checkpoint_path=str(checkpoint_dir or Path("model_checkpoints")),
@@ -249,8 +258,9 @@ def fit_model(
     summary = {
         "seed": int(seed),
         "train_rows": int(len(train_df)),
-        "class_counts": {str(int(label)): int(count) for label, count in zip(labels, counts, strict=True)},
-        "automatic_balance": False,
+        "class_counts": {str(label): count for label, count in class_counts.items()},
+        "automatic_balance": bool(native_balance),
+        "balance_parameters": native_balance,
         "sample_weight": None,
         "elapsed_seconds": float(elapsed),
         "best_epoch": _best_epoch(estimator),
@@ -371,6 +381,57 @@ def save_fitted_model(fitted_model: FittedModel, output_dir: Path) -> Path:
             encoding="utf-8",
         )
     return model_path
+
+
+def model_artifact_names(model_name: str) -> tuple[str, ...]:
+    base_name = model_base_name(model_name)
+    if base_name in DEEPTAB_MODEL_NAMES:
+        return ("model.deeptab", "resolved_model_config.json")
+    if base_name == "CORELS":
+        return ("model.corels", "preprocessor.joblib", "resolved_model_config.json")
+    return ("model.joblib", "resolved_model_config.json")
+
+
+def load_fitted_model(output_dir: Path) -> FittedModel:
+    """Reload the model and the train-only transforms saved for evaluation."""
+    config = json.loads((output_dir / "resolved_model_config.json").read_text(encoding="utf-8"))
+    family = config["family"]
+    if family == "deeptab":
+        from deeptab.models import FTTransformerClassifier, ResNetClassifier
+        from lightning.pytorch import Trainer
+
+        model_class = (
+            FTTransformerClassifier if model_base_name(config["model_name"]) == "FT-Transformer" else ResNetClassifier
+        )
+        estimator = model_class.load(str(output_dir / "model.deeptab"))
+        # DeepTab 2.0's load() uses all visible GPUs for prediction by default.
+        # The single-process evaluator needs all rows in their original order.
+        estimator._trainer = Trainer(
+            accelerator="auto",
+            devices=1,
+            precision="32-true",
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            logger=False,
+            default_root_dir=str(output_dir),
+        )
+        preprocessor = None
+    elif family == "corels":
+        from corels import CorelsClassifier
+
+        estimator = CorelsClassifier().load(str(output_dir / "model.corels"))
+        preprocessor = joblib.load(output_dir / "preprocessor.joblib")
+    else:
+        return joblib.load(output_dir / "model.joblib")
+    return FittedModel(
+        model_name=config["model_name"],
+        family=family,
+        estimator=estimator,
+        preprocessor=preprocessor,
+        feature_names=config["feature_names"],
+        training_summary=config["training_summary"],
+    )
 
 
 def _json_default(value: Any) -> Any:

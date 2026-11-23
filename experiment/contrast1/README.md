@@ -102,10 +102,10 @@ HL 对每个数据集和训练规模执行完整流程：
 - `U1`：启用单变量探测。
 - `K1`：启用知识探测。
 - 启用 `v0` 初始规则生成。
-- 启用后续规则迭代。
+- 启用后续规则迭代，最多 15 轮。
 - 使用独立验证集选择演化结果，再在测试集上评估最终规则。
 
-一次 HL 命令只处理一个种子，共 `2 × 6 = 12` 个任务。
+每个种子共有 `2 × 6 = 12` 个 MHL 任务。
 
 ## 基线入口运行方式
 
@@ -137,15 +137,9 @@ uv run python experiment/contrast1/run_contrast1_balance.py \
   --seeds 36 40 42
 ```
 
-### 续跑、错误重试和强制重跑
+### 续跑和强制重跑
 
-```bash
-uv run python experiment/contrast1/run_contrast1_balance.py --resume
-uv run python experiment/contrast1/run_contrast1_balance.py --resume --retry-errors
-uv run python experiment/contrast1/run_contrast1_balance.py --rerun-existing
-```
-
-单独使用 `--resume` 会跳过汇总表中已有的成功项和错误项；加上 `--retry-errors` 后只重跑错误项。`--rerun-existing` 强制重跑当前筛选范围内已有的任务。
+重复原命令即可续跑。脚本核对任务配置、保存的模型和测试产物，补回缺失的汇总行。失败任务会自动重试。`--rerun-existing` 强制重新训练当前筛选出的任务。
 
 ### 基线命令行参数
 
@@ -156,65 +150,17 @@ uv run python experiment/contrast1/run_contrast1_balance.py --rerun-existing
 | `--seed` | 无 | 单种子快捷覆盖；设置后覆盖 `--seeds` |
 | `--train-sizes` | `3000 1000 500 100 50 10` | 一个或多个训练规模 |
 | `--datasets` | `UKB YHD` | 一个或两个数据集 |
-| `--workers` | `1` | 当前入口接受该参数，但模型任务仍顺序执行 |
-| `--resume` | 关闭 | 跳过已有结果 |
-| `--retry-errors` | 关闭 | 与 `--resume` 配合重跑错误项 |
+| `--workers` | `1` | 同时执行的基线种子数 |
+| `--output-root` | `experiment/contrast1/log` | 产物目录和续跑检查范围 |
 | `--rerun-existing` | 关闭 | 强制重跑已有项 |
 
-## HL 入口运行方式
-
-### 运行一个种子的完整矩阵
+## MHL 入口运行方式
 
 ```bash
-uv run python experiment/contrast1/run_contrast1_balance_hl.py --seed 42
+uv run python experiment/contrast1/run_contrast1_balance_hl.py --seeds 36 38 40 --workers 3
 ```
 
-默认产物根目录会随种子变化，例如：
-
-```text
-experiment/contrast1/outputs_balance_hl_seed42/
-```
-
-### 指定输出目录并并发运行
-
-```bash
-uv run python experiment/contrast1/run_contrast1_balance_hl.py \
-  --seed 36 \
-  --workers 2 \
-  --output-root experiment/contrast1/outputs_balance_hl_seed36
-```
-
-`--workers` 会多进程并发运行 12 个 LLM 任务。并发前应确认 API 速率限制、费用额度和本机内存。
-
-### 依次运行多个种子
-
-HL 入口没有多种子、筛选或续跑参数，因此应分别调用：
-
-```bash
-uv run python experiment/contrast1/run_contrast1_balance_hl.py \
-  --seed 36 --output-root experiment/contrast1/outputs_balance_hl_seed36
-
-uv run python experiment/contrast1/run_contrast1_balance_hl.py \
-  --seed 40 --output-root experiment/contrast1/outputs_balance_hl_seed40
-
-uv run python experiment/contrast1/run_contrast1_balance_hl.py \
-  --seed 42 --output-root experiment/contrast1/outputs_balance_hl_seed42
-```
-
-每次调用都会重写固定汇总文件 `experiment/contrast1/contrast1_balance_hl.csv`。如需保留每个种子的汇总，应在下一次运行前将它复制或重命名，例如：
-
-```bash
-cp experiment/contrast1/contrast1_balance_hl.csv \
-  experiment/contrast1/contrast1_balance_hl_seed36.csv
-```
-
-### HL 命令行参数
-
-| 参数 | 默认值 | 说明 |
-| --- | --- | --- |
-| `--seed` | `42` | 本次 12 个任务共用的随机种子 |
-| `--workers` | `1` | LLM 任务并发进程数 |
-| `--output-root` | `outputs_balance_hl_seed<seed>` | HL 产物根目录 |
+默认种子为 `42`，`--seed` 可指定一个种子。`--workers` 是整条命令并行的 MHL 任务上限。用 `--datasets` 和 `--train-sizes` 筛选数据集和规模。续跑及 `--output-root` 的规则与基线入口相同。
 
 ## 输出目录与文件
 
@@ -223,14 +169,14 @@ cp experiment/contrast1/contrast1_balance_hl.csv \
 每个种子的汇总表：
 
 ```text
-experiment/contrast1/contrast1_balance_rerun_seed<seed>.csv
+experiment/contrast1/log/contrast1_balance_seed<seed>.csv
 ```
 
 每个模型任务的产物目录：
 
 ```text
-experiment/outputs_rerun/contrast1/
-└── seed<seed>/<数据集>/train<规模>/<模型>/
+experiment/contrast1/log/
+└── seed<seed>/<数据集>/train<规模>/<模型>/run-<尝试编号>/
 ```
 
 汇总表记录模型、数据集、训练集数据量、四项指标、最佳 epoch、checkpoint、`status` 和 `error`。任务目录主要包含：
@@ -241,24 +187,24 @@ experiment/outputs_rerun/contrast1/
 | `metrics.json` | 测试指标 |
 | `split_manifest.json` | 数据划分、源行哈希与抽样信息 |
 | `run_manifest.json` | 模型、种子、数据集和运行配置 |
-| `resolved_config.json` | 实际模型与训练参数 |
+| `resolved_model_config.json` | 实际模型与训练参数 |
 | `environment.json` | 关键环境与依赖版本 |
 | `model.joblib` / `model.deeptab` / `model.corels` | 按模型类型保存的拟合产物 |
-| `corels_rulelist.txt` 等 | CORELS 规则、谓词和预处理资料 |
+| `rulelist.txt` 等 | CORELS 规则、谓词和预处理资料 |
 | `error.txt` | 任务失败时的详细错误 |
 
 ### HL 结果
 
-固定汇总表：
+每个种子的 MHL 汇总表：
 
 ```text
-experiment/contrast1/contrast1_balance_hl.csv
+experiment/contrast1/log/contrast1_balance_hl_seed<seed>.csv
 ```
 
 单任务产物目录：
 
 ```text
-<output-root>/<数据集>/train<规模>/<时间戳>/
+<output-root>/seed<seed>/<数据集>/train<规模>/MHL/run-<尝试编号>/
 ```
 
 主要产物：
@@ -275,7 +221,7 @@ experiment/contrast1/contrast1_balance_hl.csv
 | `heldout_test_summary.json` | 测试指标、划分和抽样元数据 |
 | `heldout_test_summary.txt` | 人类可读的测试摘要 |
 
-每个 HL 任务创建新的时间戳目录，不要把新的运行写入已有目录。任务失败不会阻止其他组合继续执行，失败原因会进入汇总表的 `error` 字段。
+MHL 的 `split_manifest.json`、`predictions.csv` 和 `metrics.json` 记录测试划分、预测和指标。汇总表的 `error` 字段记录任务失败原因。
 
 ## 结果解读与注意事项
 
