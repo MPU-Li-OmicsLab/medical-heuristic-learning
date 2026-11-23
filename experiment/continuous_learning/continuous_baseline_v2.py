@@ -28,22 +28,14 @@ from sklearn.neural_network import MLPClassifier
 from experiment.modeling import FittedModel
 from experiment.modeling.config import CONTINUOUS_MODEL_PARAMS, DEEPTAB_PARAMS, DEEPTAB_TRAINER_PARAMS
 
-from continuous_learning_experiment_common import StageDataBundle
-
-
-BASELINE_MODEL_NAMES = (
-    "MLP",
-    "XGBoost",
-    "LightGBM",
-    "EBM",
-    "FT-Transformer",
-    "ResNet",
+from experiment.continuous_learning.continuous_learning_experiment_common import (
+    BASELINE_MODEL_NAMES,
+    REGIME_ORDER,
+    STAGE1_DIRECT,
+    STAGE2_CONTINUAL,
+    STAGE2_DIRECT,
+    StageDataBundle,
 )
-
-STAGE1_DIRECT = "stage1_direct_train1000"
-STAGE2_CONTINUAL = "stage2_continual_from_stage1_train40"
-STAGE2_DIRECT = "stage2_direct_train40"
-REGIME_ORDER = (STAGE1_DIRECT, STAGE2_CONTINUAL, STAGE2_DIRECT)
 
 MLP_MAX_EPOCHS = 200
 MLP_PATIENCE = 20

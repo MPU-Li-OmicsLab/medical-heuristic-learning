@@ -1,258 +1,42 @@
 from __future__ import annotations
 
 import argparse
-import csv
-import json
 import sys
-import time
-import traceback
+from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any
 
-import joblib
 import numpy as np
 import pandas as pd
 
-SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = Path(__file__).resolve().parents[2]
-OUTPUT_ROOT = REPO_ROOT / "experiment" / "outputs_rerun" / "continuous_learning_v2"
-RESULTS_PATH = SCRIPT_DIR / "continuous_baselines_v2_results.csv"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
 
-from continuous_baseline_v2 import (
-    BASELINE_MODEL_NAMES,
-    REGIME_ORDER,
-    STAGE1_DIRECT,
-    STAGE2_CONTINUAL,
-    STAGE2_DIRECT,
-    frames_for_model,
-    train_model_trio,
+from experiment.continuous_learning.continuous_baseline_v2 import (
+    BOOSTING_PATIENCE, DEEPTAB_TARGET_LR_FACTOR, MLP_MAX_EPOCHS, MLP_PATIENCE, frames_for_model, train_model_trio,
 )
-from continuous_learning_experiment_common import (
-    DEFAULT_SEEDS,
-    MIMIC_CSV_PATH,
-    MIMIC_LABEL_COL,
-    ModelStageResult,
-    StageDataBundle,
-    build_stage1_drift,
-    build_stage2_drift_template,
-    get_default_experiment_settings,
-    prepare_two_stage_data_bundles,
-    stage_bundle_manifest,
-    write_results_csv,
+from experiment.continuous_learning.continuous_learning_experiment_common import (
+    BASELINE_MODEL_NAMES, DEFAULT_SEEDS, OUTPUT_ROOT, REGIME_ORDER, RESULTS_FILENAME, ROW_ID_COL,
+    STAGE1_DIRECT, STAGE2_CONTINUAL, STAGE2_DIRECT, ModelStageResult, get_default_experiment_settings,
+    prepare_seed, result_row, results_report, seed_configuration,
 )
-from experiment.modeling import (
-    FittedModel,
-    evaluate_model,
-    predict_positive_probability,
-    save_fitted_model,
+from experiment.modeling.config import CONTINUOUS_MODEL_PARAMS, DEEPTAB_PARAMS, DEEPTAB_TRAINER_PARAMS
+from experiment.modeling.train_eval import (
+    load_fitted_model, model_artifact_names, predict_positive_probability, save_fitted_model,
 )
+from experiment.runtime import (
+    TaskArtifacts, add_output_options, add_seed_options, artifact_hashes, artifacts_match, read_json, run_jobs,
+    selected_seeds, write_json,
+)
+from hl.metrics import compute_metrics
 
 
-def _metric_text(metrics: dict[str, float], key: str) -> str:
-    value = metrics.get(key)
-    return "" if value is None else f"{float(value):.3f}"
+RESULTS_PATH = OUTPUT_ROOT / RESULTS_FILENAME
+EVAL_FILES = ("predictions.csv", "metrics.json")
 
 
-def _result(
-    *,
-    model: str,
-    bundle: StageDataBundle,
-    stage: str,
-    metrics: dict[str, float] | None,
-    status: str,
-    error: str,
-    out_dir: Path,
-) -> ModelStageResult:
-    return ModelStageResult(
-        model=model,
-        dataset=bundle.dataset,
-        seed=bundle.seed,
-        stage=stage,
-        acc=_metric_text(metrics or {}, "ACC"),
-        f1=_metric_text(metrics or {}, "F1"),
-        sensitivity=_metric_text(metrics or {}, "Sensitivity"),
-        specificity=_metric_text(metrics or {}, "Specificity"),
-        status=status,
-        error=error,
-        out_dir=str(out_dir),
-    )
-
-
-def _key(result: ModelStageResult) -> tuple[int, str, str]:
-    return int(result.seed), result.model, result.stage
-
-
-def _read_existing(path: Path) -> dict[tuple[int, str, str], ModelStageResult]:
-    if not path.exists():
-        return {}
-    rows: dict[tuple[int, str, str], ModelStageResult] = {}
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        for row in csv.DictReader(handle):
-            result = ModelStageResult(
-                model=row["模型"],
-                dataset=row["数据集"],
-                seed=int(row["seed"]),
-                stage=row["阶段"],
-                acc=row["ACC"],
-                f1=row["F1"],
-                sensitivity=row["Sensitivity"],
-                specificity=row["Specificity"],
-                status=row["status"],
-                error=row["error"],
-                out_dir=row["out_dir"],
-            )
-            rows[_key(result)] = result
-    return rows
-
-
-def _ordered(rows: dict[tuple[int, str, str], ModelStageResult]) -> list[ModelStageResult]:
-    model_order = {name: idx for idx, name in enumerate((*BASELINE_MODEL_NAMES, "HL"))}
-    stage_order = {name: idx for idx, name in enumerate(REGIME_ORDER)}
-    return sorted(
-        rows.values(),
-        key=lambda result: (
-            int(result.seed),
-            model_order.get(result.model, 999),
-            stage_order.get(result.stage, 999),
-        ),
-    )
-
-
-def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default), encoding="utf-8")
-
-
-def _json_default(value: Any) -> Any:
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, Path):
-        return str(value)
-    return str(value)
-
-
-def _validate_stage_data(stage1: StageDataBundle, stage2: StageDataBundle) -> dict[str, Any]:
-    if stage1.dataset != stage2.dataset or stage1.seed != stage2.seed or stage1.label_col != stage2.label_col:
-        raise ValueError("Stage identity mismatch")
-    actual = (
-        len(stage1.train_df), len(stage1.val_df), len(stage1.test_df),
-        len(stage2.train_df), len(stage2.val_df), len(stage2.test_df),
-    )
-    expected = (1000, 500, 800, 40, 500, 800)
-    if actual != expected:
-        raise ValueError(f"Unexpected stage sizes: expected={expected}, actual={actual}")
-    row_sets = {
-        "stage1_train": set(stage1.train_sampling_meta["train_source_row_ids"]),
-        "stage1_val": set(stage1.split_meta["val_source_row_ids"]),
-        "stage1_test": set(stage1.split_meta["test_source_row_ids"]),
-        "stage2_train": set(stage2.train_sampling_meta["train_source_row_ids"]),
-        "stage2_val": set(stage2.split_meta["val_source_row_ids"]),
-        "stage2_test": set(stage2.split_meta["test_source_row_ids"]),
-    }
-    keys = list(row_sets)
-    for index, left in enumerate(keys):
-        for right in keys[index + 1 :]:
-            overlap = row_sets[left] & row_sets[right]
-            if overlap:
-                raise ValueError(f"Split overlap between {left} and {right}: {sorted(overlap)[:10]}")
-    return {
-        "sizes": actual,
-        "all_pairwise_source_row_intersections_empty": True,
-        "stage1_features": [col for col in stage1.train_df.columns if col != stage1.label_col],
-        "stage2_features": [col for col in stage2.train_df.columns if col != stage2.label_col],
-    }
-
-
-def _persist_endpoint(
-    *,
-    model_name: str,
-    fitted: FittedModel,
-    bundle: StageDataBundle,
-    frame: pd.DataFrame,
-    stage: str,
-    out_dir: Path,
-    manifest: dict[str, Any],
-) -> ModelStageResult:
-    label = bundle.label_col
-    out_dir.mkdir(parents=True, exist_ok=True)
-    metrics = evaluate_model(fitted, frame, label)
-    probabilities = predict_positive_probability(fitted, frame.drop(columns=[label]))
-    predictions = (probabilities >= 0.5).astype(int)
-    ids = bundle.split_meta.get("test_source_row_ids_ordered") or list(range(len(frame)))
-    if len(probabilities) != len(frame) or len(ids) != len(frame):
-        raise ValueError("Prediction/test row count mismatch")
-    pd.DataFrame(
-        {
-            "__continuous_row_id__": ids,
-            "y_true": frame[label].astype(int).to_numpy(),
-            "y_pred": predictions,
-            "positive_probability": probabilities,
-        }
-    ).to_csv(out_dir / "predictions.csv", index=False)
-    _write_json(out_dir / "metrics.json", metrics)
-    model_path = save_fitted_model(fitted, out_dir)
-    reload_diff = _verify_reload(fitted, model_path, frame.drop(columns=[label]), probabilities)
-    full_manifest = {
-        **manifest,
-        "model_path": str(model_path),
-        "training_summary": fitted.training_summary,
-        "prediction_threshold": 0.5,
-        "test_rows": int(len(frame)),
-        "reload_max_abs_probability_diff": reload_diff,
-    }
-    name = "continuation_manifest.json" if stage == STAGE2_CONTINUAL else "run_manifest.json"
-    _write_json(out_dir / name, full_manifest)
-    status = "continued" if stage == STAGE2_CONTINUAL else "ok"
-    return _result(
-        model=model_name,
-        bundle=bundle,
-        stage=stage,
-        metrics=metrics,
-        status=status,
-        error="",
-        out_dir=out_dir,
-    )
-
-
-def _verify_reload(
-    fitted: FittedModel,
-    model_path: Path,
-    features: pd.DataFrame,
-    expected: np.ndarray,
-) -> float:
-    if fitted.family == "deeptab":
-        loaded = type(fitted.estimator).load(str(model_path))
-        actual_matrix = np.asarray(loaded.predict_proba(features), dtype=float)
-        actual = actual_matrix[:, 1]
-    else:
-        loaded = joblib.load(model_path)
-        actual = predict_positive_probability(loaded, features)
-    diff = float(np.max(np.abs(np.asarray(expected, dtype=float) - np.asarray(actual, dtype=float))))
-    tolerance = 1e-6 if fitted.family == "deeptab" else 1e-12
-    if diff > tolerance:
-        raise AssertionError(f"Reloaded {fitted.model_name} prediction mismatch: {diff} > {tolerance}")
-    return diff
-
-
-def _model_complete(
-    rows: dict[tuple[int, str, str], ModelStageResult],
-    seed: int,
-    model_name: str,
-) -> bool:
-    for stage in REGIME_ORDER:
-        result = rows.get((seed, model_name, stage))
-        if result is None or result.status not in {"ok", "continued"}:
-            return False
-        out_dir = Path(result.out_dir)
-        if not (out_dir / "predictions.csv").exists() or not (out_dir / "metrics.json").exists():
-            return False
-    return True
+def _manifest_name(stage: str) -> str:
+    return "continuation_manifest.json" if stage == STAGE2_CONTINUAL else "run_manifest.json"
 
 
 def _parse_models(value: str) -> tuple[str, ...]:
@@ -265,136 +49,165 @@ def _parse_models(value: str) -> tuple[str, ...]:
     return tuple(name for name in BASELINE_MODEL_NAMES if name in requested)
 
 
+def _run_seed(
+    *, seed: int, models: tuple[str, ...], output_root: Path, rerun_existing: bool,
+) -> None:
+    settings = get_default_experiment_settings()
+    configuration = seed_configuration(settings, seed)
+    report = results_report(output_root)
+
+    @lru_cache(maxsize=1)
+    def data():
+        return prepare_seed(settings, seed)
+
+    for name in models:
+        _run_model(
+            name=name, data=data, configuration=configuration, seed=seed, report=report,
+            seed_root=output_root / f"seed{seed}" / settings.dataset.name, rerun_existing=rerun_existing,
+        )
+
+
+def _run_model(*, name, data, configuration, seed, report, seed_root, rerun_existing) -> None:
+    row_keys = [
+        {"模型": name, "数据集": configuration["dataset"], "seed": seed, "阶段": stage} for stage in REGIME_ORDER
+    ]
+    model_files = (*model_artifact_names(name), "training_manifest.json")
+    task = TaskArtifacts(
+        seed_root / name,
+        {
+            "protocol": "continuous_baseline_v2",
+            "frozen_data": configuration,
+            "model": name,
+            "parameters": CONTINUOUS_MODEL_PARAMS.get(name),
+            "deeptab": DEEPTAB_PARAMS.get(name),
+            "deeptab_trainer": DEEPTAB_TRAINER_PARAMS if name in DEEPTAB_PARAMS else None,
+            "deeptab_target_lr_factor": DEEPTAB_TARGET_LR_FACTOR,
+            "mlp_max_epochs": MLP_MAX_EPOCHS,
+            "mlp_patience": MLP_PATIENCE,
+            "boosting_patience": BOOSTING_PATIENCE,
+        },
+        ("stage_data_manifest.json", *(f"{stage}/{file}" for stage in REGIME_ORDER for file in model_files)),
+        tuple(
+            f"{stage}/{file}"
+            for stage in REGIME_ORDER
+            for file in (*EVAL_FILES, _manifest_name(stage), "evaluation.json")
+        ),
+    )
+
+    def train(attempt: Path) -> None:
+        stage1, stage2, frozen = data()
+        write_json(attempt / "stage_data_manifest.json", frozen)
+        trio = train_model_trio(name, stage1, stage2, work_dir=attempt / "lightning_runtime")
+        frames = frames_for_model(name, stage1, stage2)
+        models = {STAGE1_DIRECT: trio.stage1, STAGE2_CONTINUAL: trio.continual, STAGE2_DIRECT: trio.stage2_direct}
+        for stage, fitted in models.items():
+            out_dir = attempt / stage
+            model_path = save_fitted_model(fitted, out_dir)
+            frame = frames[stage]
+            features = frame.drop(columns=[stage1.label_col])
+            expected = predict_positive_probability(fitted, features)
+            actual = predict_positive_probability(load_fitted_model(out_dir), features)
+            reload_diff = float(np.max(np.abs(expected - actual)))
+            tolerance = 1e-6 if fitted.family == "deeptab" else 1e-12
+            if not np.isfinite(reload_diff) or reload_diff > tolerance:
+                raise AssertionError(f"Reloaded {name} prediction mismatch: {reload_diff} > {tolerance}")
+            write_json(
+                out_dir / "training_manifest.json",
+                {
+                    **trio.manifests[stage],
+                    "model_path": str(model_path),
+                    "training_summary": fitted.training_summary,
+                    "prediction_threshold": 0.5,
+                    "test_rows": len(frame),
+                    "reload_max_abs_probability_diff": reload_diff,
+                },
+            )
+
+    @lru_cache(maxsize=1)
+    def evaluation_data():
+        stage1, stage2, _ = data()
+        return stage1, stage2, frames_for_model(name, stage1, stage2)
+
+    def evaluate(attempt: Path) -> list[dict]:
+        return [
+            _evaluate_endpoint(attempt, stage, key, evaluation_data)
+            for stage, key in zip(REGIME_ORDER, row_keys, strict=True)
+        ]
+
+    task.run(train=train, evaluate=evaluate, report=report, row_keys=row_keys, rerun_existing=rerun_existing)
+
+
+def _evaluate_endpoint(attempt: Path, stage: str, key: dict, data) -> dict:
+    out_dir = attempt / stage
+    files = (*EVAL_FILES, _manifest_name(stage))
+    try:
+        record = read_json(out_dir / "evaluation.json")
+        if artifacts_match(out_dir, files, record["artifacts"]):
+            return record["row"]
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+
+    stage1, stage2, frames = data()
+    bundle = stage1 if stage == STAGE1_DIRECT else stage2
+    frame = frames[stage]
+    model = load_fitted_model(out_dir)
+    probabilities = predict_positive_probability(model, frame.drop(columns=[bundle.label_col]))
+    ids = bundle.split_meta["test_source_row_ids_ordered"]
+    data_stage = "stage1" if stage == STAGE1_DIRECT else "stage2"
+    saved = read_json(attempt / "stage_data_manifest.json")
+    if ids != saved[data_stage]["split"]["test_source_row_ids_ordered"]:
+        raise ValueError(f"The regenerated {data_stage} test rows differ from the saved split manifest")
+    if len(probabilities) != len(ids) or not np.isfinite(probabilities).all():
+        raise ValueError("Invalid predictions for the frozen test set")
+    y_true = frame[bundle.label_col].astype(int).to_numpy()
+    y_pred = (probabilities >= 0.5).astype(int)
+    metrics = compute_metrics(y_true, y_pred)
+    pd.DataFrame(
+        {ROW_ID_COL: ids, "y_true": y_true, "y_pred": y_pred, "positive_probability": probabilities}
+    ).to_csv(out_dir / "predictions.csv", index=False)
+    write_json(out_dir / "metrics.json", metrics)
+    write_json(out_dir / _manifest_name(stage), read_json(out_dir / "training_manifest.json"))
+    row = result_row(key, stage, metrics, out_dir)
+    write_json(out_dir / "evaluation.json", {"row": row, "artifacts": artifact_hashes(out_dir, files)})
+    return row
+
+
 def run_baseline_experiments_v2(
     *,
     models: tuple[str, ...] = BASELINE_MODEL_NAMES,
     seeds: tuple[int, ...] = DEFAULT_SEEDS,
-    resume: bool = False,
-    retry_errors: bool = False,
+    resume: bool = True,
+    retry_errors: bool = True,
+    output_root: Path = OUTPUT_ROOT,
+    workers: int = 1,
+    rerun_existing: bool = False,
 ) -> list[ModelStageResult]:
-    settings = get_default_experiment_settings()
-    dataset = settings.dataset
-    existing_rows = _read_existing(RESULTS_PATH)
-    # This CSV becomes the combined V2 table after HL is run. A deliberate
-    # baseline rerun must never erase completed HL rows.
-    rows = existing_rows if resume else {
-        key: result for key, result in existing_rows.items() if result.model == "HL"
-    }
-    total = len(models) * len(seeds)
-    completed = 0
-
-    for seed in seeds:
-        stage1, stage2 = prepare_two_stage_data_bundles(
-            ds=dataset,
-            stage1_drift=build_stage1_drift(settings, dataset.prev_hl_out_dir),
-            stage2_drift=build_stage2_drift_template(settings),
-            stage1=settings.stages[0],
-            stage2=settings.stages[1],
-            seed=int(seed),
-            split_spec=settings.split_spec,
+    output_root = output_root.resolve()
+    jobs = (
+        partial(
+            _run_seed, seed=seed, models=tuple(dict.fromkeys(models)), output_root=output_root,
+            rerun_existing=rerun_existing,
         )
-        validation = _validate_stage_data(stage1, stage2)
-        seed_root = OUTPUT_ROOT / f"seed{seed}" / dataset.name
-        _write_json(
-            seed_root / "stage_data_manifest.json",
-            {
-                "dataset": dataset.name,
-                "seed": int(seed),
-                "stage1": stage_bundle_manifest(stage1),
-                "stage2": stage_bundle_manifest(stage2),
-                "validation": validation,
-            },
-        )
-
-        for model_name in models:
-            completed += 1
-            if resume and _model_complete(rows, int(seed), model_name):
-                print(f"[{completed}/{total}] skip complete seed={seed} model={model_name}", flush=True)
-                continue
-            if resume and not retry_errors:
-                existing = [rows.get((int(seed), model_name, stage)) for stage in REGIME_ORDER]
-                if all(row is not None for row in existing) and any(row.status == "error" for row in existing if row):
-                    print(f"[{completed}/{total}] keep error seed={seed} model={model_name}", flush=True)
-                    continue
-
-            print(f"[{completed}/{total}] fit redesigned baselines seed={seed} model={model_name}", flush=True)
-            model_root = seed_root / model_name
-            started = time.perf_counter()
-            try:
-                trio = train_model_trio(model_name, stage1, stage2, work_dir=model_root / "lightning_runtime")
-                frames = frames_for_model(model_name, stage1, stage2)
-                endpoints = {
-                    STAGE1_DIRECT: (trio.stage1, stage1),
-                    STAGE2_CONTINUAL: (trio.continual, stage2),
-                    STAGE2_DIRECT: (trio.stage2_direct, stage2),
-                }
-                for stage, (fitted, bundle) in endpoints.items():
-                    out_dir = model_root / stage
-                    result = _persist_endpoint(
-                        model_name=model_name,
-                        fitted=fitted,
-                        bundle=bundle,
-                        frame=frames[stage],
-                        stage=stage,
-                        out_dir=out_dir,
-                        manifest=trio.manifests[stage],
-                    )
-                    rows[_key(result)] = result
-                print(
-                    f"[{completed}/{total}] done seed={seed} model={model_name} "
-                    f"elapsed={time.perf_counter() - started:.1f}s",
-                    flush=True,
-                )
-            except Exception as exc:
-                error = f"{type(exc).__name__}: {exc}"
-                model_root.mkdir(parents=True, exist_ok=True)
-                (model_root / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
-                for stage in REGIME_ORDER:
-                    bundle = stage1 if stage == STAGE1_DIRECT else stage2
-                    result = _result(
-                        model=model_name,
-                        bundle=bundle,
-                        stage=stage,
-                        metrics=None,
-                        status="error",
-                        error=error,
-                        out_dir=model_root / stage,
-                    )
-                    rows[_key(result)] = result
-                print(f"[{completed}/{total}] error seed={seed} model={model_name}: {error}", flush=True)
-            _write_json(model_root / "elapsed.json", {"elapsed_seconds": time.perf_counter() - started})
-            write_results_csv(RESULTS_PATH, _ordered(rows))
-
-    ordered = _ordered(rows)
-    write_results_csv(RESULTS_PATH, ordered)
-    print(f"continuous_baselines_v2_results_csv={RESULTS_PATH}", flush=True)
-    return ordered
+        for seed in dict.fromkeys(seeds)
+    )
+    for _ in run_jobs(jobs, workers):
+        pass
+    return [ModelStageResult.from_row(row) for row in results_report(output_root).read()]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run redesigned three-branch continual-learning baselines.")
-    parser.add_argument("--models", default="all", help="all or comma-separated redesigned baseline names")
-    parser.add_argument("--seeds", nargs="+", type=int, default=list(DEFAULT_SEEDS))
-    parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--retry-errors", action="store_true")
+    parser = argparse.ArgumentParser(description="Run the three-branch continual-learning baseline experiment.")
+    parser.add_argument("--models", default="all", help="all or comma-separated baseline names")
+    parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent seeds")
+    add_seed_options(parser, DEFAULT_SEEDS)
+    add_output_options(parser, OUTPUT_ROOT)
     args = parser.parse_args()
-    models = _parse_models(args.models)
-    print(
-        f"Running redesigned baseline experiment on {MIMIC_CSV_PATH} with label={MIMIC_LABEL_COL}, "
-        f"seeds={tuple(args.seeds)}, models={models}.",
-        flush=True,
-    )
     run_baseline_experiments_v2(
-        models=models,
-        seeds=tuple(int(seed) for seed in args.seeds),
-        resume=bool(args.resume),
-        retry_errors=bool(args.retry_errors),
+        models=_parse_models(args.models), seeds=selected_seeds(args),
+        output_root=args.output_root, workers=args.workers, rerun_existing=args.rerun_existing,
     )
+    print(f"continuous_results_csv={results_report(args.output_root.resolve()).path}", flush=True)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception:
-        traceback.print_exc()
-        raise
+    main()

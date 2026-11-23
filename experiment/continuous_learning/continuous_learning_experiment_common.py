@@ -7,8 +7,6 @@ baseline and HL runners. It contains no training logic.
 
 from __future__ import annotations
 
-import csv
-import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -16,14 +14,24 @@ import numpy as np
 import pandas as pd
 
 from hl.continuous_learning import DriftConfig
+from experiment.runtime import METRIC_COLUMNS, CsvReport, dataset_identity, metric_cells
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROW_ID_COL = "__continuous_row_id__"
-OUTPUT_ROOT = REPO_ROOT / "experiment" / "outputs_rerun" / "continuous_learning_v2"
+OUTPUT_ROOT = SCRIPT_DIR / "log"
+RESULTS_FILENAME = "continuous_baselines_v2_results.csv"
 MIMIC_CSV_PATH = REPO_ROOT / "data" / "merged_by_subject_id_complete_rows_without_unit_cols_renamed.csv"
 MIMIC_LABEL_COL = "death_within_hosp_28days"
 DEFAULT_SEEDS = (36, 40, 42)
+BASELINE_MODEL_NAMES = ("MLP", "XGBoost", "LightGBM", "EBM", "FT-Transformer", "ResNet")
+STAGE1_DIRECT = "stage1_direct_train1000"
+STAGE2_CONTINUAL = "stage2_continual_from_stage1_train40"
+STAGE2_DIRECT = "stage2_direct_train40"
+REGIME_ORDER = (STAGE1_DIRECT, STAGE2_CONTINUAL, STAGE2_DIRECT)
+MODEL_ORDER = {name: index for index, name in enumerate((*BASELINE_MODEL_NAMES, "HL"))}
+STAGE_ORDER = {name: index for index, name in enumerate(REGIME_ORDER)}
+RESULT_FIELDS = ("模型", "数据集", "seed", "阶段", *METRIC_COLUMNS, "status", "error", "out_dir")
 
 STAGE1_FEATURE_COLS = (
     "Age",
@@ -131,6 +139,14 @@ class ModelStageResult:
     error: str
     out_dir: str
 
+    @classmethod
+    def from_row(cls, row: dict) -> ModelStageResult:
+        return cls(
+            model=row["模型"], dataset=row["数据集"], seed=int(row["seed"]), stage=row["阶段"],
+            acc=row["ACC"], f1=row["F1"], sensitivity=row["Sensitivity"], specificity=row["Specificity"],
+            status=row["status"], error=row["error"], out_dir=row["out_dir"],
+        )
+
 
 @dataclass(frozen=True)
 class ExperimentSettings:
@@ -159,7 +175,6 @@ class StageDataBundle:
 
 
 def get_default_experiment_settings() -> ExperimentSettings:
-    OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     return ExperimentSettings(
         dataset=DatasetSpec("MIMIC", MIMIC_CSV_PATH, MIMIC_LABEL_COL, None),
         seeds=DEFAULT_SEEDS,
@@ -329,44 +344,82 @@ def stage_bundle_manifest(bundle: StageDataBundle) -> dict:
     }
 
 
-def write_results_csv(path: Path, results: list[ModelStageResult]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_suffix(path.suffix + ".tmp")
-    with temp_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(
-            f,
-            fieldnames=[
-                "模型",
-                "数据集",
-                "seed",
-                "阶段",
-                "ACC",
-                "F1",
-                "Sensitivity",
-                "Specificity",
-                "status",
-                "error",
-                "out_dir",
-            ],
-        )
-        writer.writeheader()
-        for result in results:
-            writer.writerow(
-                {
-                    "模型": result.model,
-                    "数据集": result.dataset,
-                    "seed": str(result.seed),
-                    "阶段": result.stage,
-                    "ACC": result.acc,
-                    "F1": result.f1,
-                    "Sensitivity": result.sensitivity,
-                    "Specificity": result.specificity,
-                    "status": result.status,
-                    "error": result.error,
-                    "out_dir": result.out_dir,
-                }
-            )
-    os.replace(temp_path, path)
+def results_report(output_root: Path) -> CsvReport:
+    return CsvReport(
+        output_root / RESULTS_FILENAME,
+        RESULT_FIELDS,
+        ("seed", "模型", "阶段"),
+        order=lambda row: (
+            int(row["seed"]), MODEL_ORDER.get(row["模型"], 999), STAGE_ORDER.get(row["阶段"], 999),
+        ),
+    )
+
+
+def result_row(key: dict, stage: str, metrics: dict, out_dir: Path) -> dict:
+    return {
+        **key, **metric_cells(metrics), "status": "continued" if stage == STAGE2_CONTINUAL else "ok",
+        "error": "", "out_dir": str(out_dir),
+    }
+
+
+def seed_configuration(settings: ExperimentSettings, seed: int) -> dict:
+    return {
+        "dataset": settings.dataset.name,
+        "source": dataset_identity(settings.dataset.csv_path),
+        "label_col": settings.dataset.label_col,
+        "seed": seed,
+        "split_spec": asdict(settings.split_spec),
+        "stage_specs": [asdict(stage) for stage in settings.stages],
+        "drifts": [
+            asdict(build_stage1_drift(settings, settings.dataset.prev_hl_out_dir)),
+            asdict(build_stage2_drift_template(settings)),
+        ],
+    }
+
+
+def prepare_seed(
+    settings: ExperimentSettings, seed: int,
+) -> tuple[StageDataBundle, StageDataBundle, dict]:
+    stage1, stage2 = prepare_two_stage_data_bundles(
+        ds=settings.dataset,
+        stage1_drift=build_stage1_drift(settings, settings.dataset.prev_hl_out_dir),
+        stage2_drift=build_stage2_drift_template(settings),
+        stage1=settings.stages[0],
+        stage2=settings.stages[1],
+        seed=seed,
+        split_spec=settings.split_spec,
+    )
+    sizes = (
+        len(stage1.train_df), len(stage1.val_df), len(stage1.test_df),
+        len(stage2.train_df), len(stage2.val_df), len(stage2.test_df),
+    )
+    val_size, test_size = settings.split_spec.val_total, settings.split_spec.test_total
+    expected = (
+        settings.stages[0].train_total, val_size, test_size,
+        settings.stages[1].train_total, val_size, test_size,
+    )
+    if sizes != expected:
+        raise ValueError(f"Unexpected stage split sizes: expected={expected}, actual={sizes}")
+    blocks = [
+        bundle.train_sampling_meta["train_source_row_ids"]
+        if split == "train" else bundle.split_meta[f"{split}_source_row_ids"]
+        for bundle in (stage1, stage2)
+        for split in ("train", "val", "test")
+    ]
+    if len(set().union(*map(set, blocks))) != sum(map(len, blocks)):
+        raise ValueError("Continuous-learning splits contain duplicate or overlapping source rows")
+    return stage1, stage2, {
+        "dataset": settings.dataset.name,
+        "seed": seed,
+        "stage1": stage_bundle_manifest(stage1),
+        "stage2": stage_bundle_manifest(stage2),
+        "validation": {
+            "sizes": sizes,
+            "all_pairwise_source_row_intersections_empty": True,
+            "stage1_features": list(stage1.train_df.columns.drop(stage1.label_col)),
+            "stage2_features": list(stage2.train_df.columns.drop(stage2.label_col)),
+        },
+    }
 
 
 def _load_csv(path: Path) -> pd.DataFrame:

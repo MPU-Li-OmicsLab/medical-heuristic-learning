@@ -23,13 +23,13 @@
 
 ### Python 与依赖
 
-项目要求 Python 3.11 及以上，仓库的 `.python-version` 当前指定 3.11。当前持续学习入口会加载 PyTorch Lightning、DeepTab、XGBoost、LightGBM 和 InterpretML 等实现，因此无论运行基线还是 HL，都应安装完整开发依赖：
+项目要求 Python 3.11 及以上，仓库的 `.python-version` 当前指定 3.11。基线入口使用 PyTorch Lightning、DeepTab、XGBoost、LightGBM 和 InterpretML，运行前需安装完整开发依赖。
 
 ```bash
 uv sync
 ```
 
-项目不维护锁文件，所以不使用 `--locked` 或 `--frozen`。FT-Transformer 和 ResNet 可使用 GPU；如需限制可见设备，可在命令前设置：
+单独运行 MHL 可用 `uv sync --no-dev` 安装运行依赖。FT-Transformer 和 ResNet 可使用 GPU，可以在命令前设置可见设备。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 uv run python \
@@ -199,21 +199,9 @@ uv run python \
   --seeds 36 42
 ```
 
-### 续跑与错误重试
+### 默认续跑
 
-```bash
-uv run python \
-  experiment/continuous_learning/run_continuous_learning_baselines_v2.py \
-  --resume
-
-uv run python \
-  experiment/continuous_learning/run_continuous_learning_baselines_v2.py \
-  --resume --retry-errors
-```
-
-一个模型仅在三个端点都有 `ok/continued` 状态，且每个端点都存在 `predictions.csv` 和 `metrics.json` 时才视为完整并跳过。已有错误且不加 `--retry-errors` 时会保留错误；加上后会重新训练该模型的整个三端点组合。
-
-不使用 `--resume` 时，汇总表中的 HL 行会保留，但已有基线行会从汇总表中清除，然后只写回本次选中的模型和种子；磁盘上的基线产物不会因此删除。因此在已有完整结果上做局部补跑时，应使用 `--resume`。
+重复原命令即可续跑。每个模型和种子的三个端点作为一组训练。三个模型均有可核验的保存产物时，脚本只补缺失的端点评估或汇总行。`--rerun-existing` 强制训练当前选中的模型和种子。
 
 ### 基线命令行参数
 
@@ -221,16 +209,17 @@ uv run python \
 | --- | --- | --- |
 | `--models` | `all` | 全部 6 个模型，或逗号分隔的精确模型名 |
 | `--seeds` | `36 40 42` | 一个或多个种子 |
-| `--resume` | 关闭 | 跳过三个端点均完整的模型 |
-| `--retry-errors` | 关闭 | 与 `--resume` 配合重新训练错误模型 |
+| `--workers` | `1` | 同时执行的种子数 |
+| `--output-root` | `experiment/continuous_learning/log` | 产物目录和续跑检查范围 |
+| `--rerun-existing` | 关闭 | 强制重新训练选中的任务 |
 
 ## HL 持续学习语义
 
 HL 同样生成三个端点：
 
-- Stage 1：在 1,000 条 Stage 1 训练数据上执行完整单变量探测、知识探测、初始规则生成和 10 轮规则迭代。
-- Stage 2 持续学习：读取同一种子的 Stage 1 最终规则、单变量探测和知识探测产物，显式传入“删除 SIRS、加入 SOFA”的漂移上下文，在 40 条 Stage 2 训练数据上执行持续规则学习和 10 轮迭代。
-- Stage 2 直接训练：不读取 Stage 1 的任何状态，在 40 条 Stage 2 数据上独立执行完整 HL 流程和 10 轮迭代。
+- Stage 1：在 1,000 条 Stage 1 训练数据上执行完整单变量探测、知识探测、初始规则生成和最多 15 轮规则迭代。
+- Stage 2 持续学习：读取同一种子的 Stage 1 最终规则、单变量探测和知识探测产物，显式传入“删除 SIRS、加入 SOFA”的漂移上下文，在 40 条 Stage 2 训练数据上执行持续规则学习和最多 15 轮迭代。
+- Stage 2 直接训练：不读取 Stage 1 的任何状态，在 40 条 Stage 2 数据上独立执行完整 HL 流程和最多 15 轮迭代。
 
 持续分支使用 Stage 1 最终规则作为蓝图，并保存上一阶段探测信息的过滤副本；它同样不回放 Stage 1 训练行。直接分支用于隔离“继承规则知识”带来的效果。
 
@@ -245,7 +234,7 @@ uv run python \
   experiment/continuous_learning/run_continuous_learning_hl_v2.py
 ```
 
-默认 `--stages all`、`--seeds 36 40 42`。同一种子内按 Stage 1、Stage 2 持续学习、Stage 2 直接训练的顺序运行。
+默认 `--stages all`、`--seeds 36 40 42`。用 `--workers 3` 可同时运行三个种子。同一种子内按 Stage 1、Stage 2 持续学习、Stage 2 直接训练的顺序运行。
 
 ### 最小独立端点检查
 
@@ -276,7 +265,7 @@ uv run python \
   --seeds 42
 ```
 
-这种调用要求汇总表中同一种子的 Stage 1 行状态为 `ok`，并且 Stage 1 目录中至少存在最终规则、预测、指标、运行清单、单变量探测和知识探测产物。脚本会在发出任何 LLM 请求前完成依赖校验。
+这种调用要求同一种子的 Stage 1 产物完整，包含最终规则、预测、指标、清单和两份探测产物。脚本在调用 LLM 前校验依赖，可从完整产物恢复缺失的 Stage 1 汇总行。
 
 ### 阶段参数及别名
 
@@ -289,30 +278,9 @@ uv run python \
 
 多个值可用空格传入，也可在单个参数值中用逗号分隔。
 
-### 续跑、重试与运行标识
+### 默认续跑
 
-```bash
-uv run python \
-  experiment/continuous_learning/run_continuous_learning_hl_v2.py \
-  --resume
-
-uv run python \
-  experiment/continuous_learning/run_continuous_learning_hl_v2.py \
-  --resume --retry-errors
-```
-
-`--resume` 跳过结果和必要产物完整的端点，并保留已有错误；`--retry-errors` 只在配合 `--resume` 时重试错误端点。如果所有选中端点均已完整跳过，则无需 API 密钥。
-
-默认 `run_id` 是带微秒的时间戳。也可显式指定便于追踪的叶目录名：
-
-```bash
-uv run python \
-  experiment/continuous_learning/run_continuous_learning_hl_v2.py \
-  --stages stage2 --seeds 42 \
-  --run-id sofa_direct_seed42_trial1
-```
-
-脚本绝不会覆盖非空的同名目录；若目标 `run_id` 已被占用，会直接报错。新运行应使用新的标识。
+重复原命令会跳过产物完整的端点。Stage 2 持续分支会校验同一种子最新完成的 Stage 1 尝试及其产物。Stage 1 更换后，再运行持续分支会重新训练该端点。只恢复汇总或评估时无需 API 密钥。
 
 ### HL 命令行参数
 
@@ -320,29 +288,12 @@ uv run python \
 | --- | --- | --- |
 | `--stages` | `all` | 一个或多个阶段/别名 |
 | `--seeds` | `36 40 42` | 一个或多个种子 |
-| `--resume` | 关闭 | 跳过产物完整的选中端点 |
-| `--retry-errors` | 关闭 | 与 `--resume` 配合重试错误端点 |
-| `--run-id` | 唯一时间戳 | 本次新产物的叶目录名 |
+| `--workers` | `1` | 同时执行的种子数 |
+| `--output-root` | `experiment/continuous_learning/log` | 产物目录和续跑检查范围 |
+| `--rerun-existing` | 关闭 | 强制重新训练选中的端点 |
+| `--run-id` | 无 | 新尝试目录的可选标签 |
 
-## 推荐的完整运行顺序
-
-```bash
-# 1. 安装完整依赖
-uv sync
-
-# 2. 运行 6 个基线
-uv run python \
-  experiment/continuous_learning/run_continuous_learning_baselines_v2.py
-
-# 3. 设置密钥并运行 HL
-export DEEPSEEK_API_KEY="你的密钥"
-uv run python \
-  experiment/continuous_learning/run_continuous_learning_hl_v2.py
-
-# 4. 验证完整结果
-uv run python \
-  experiment/continuous_learning/verify_continuous_baselines_v2.py
-```
+十个种子的运行命令见 [TRAIN.md](../TRAIN.md)。
 
 ## 输出目录与文件
 
@@ -351,27 +302,20 @@ uv run python \
 基线与 HL 共用同一张 CSV：
 
 ```text
-experiment/continuous_learning/continuous_baselines_v2_results.csv
+experiment/continuous_learning/log/continuous_baselines_v2_results.csv
 ```
 
 字段为模型、数据集、seed、阶段、ACC、F1、Sensitivity、Specificity、`status`、`error` 和 `out_dir`。直接训练端点成功状态为 `ok`，持续学习端点成功状态为 `continued`。脚本在每个模型或端点结束后更新该表，便于中断恢复。
 
 ### 冻结数据清单
 
-每个种子写入：
-
-```text
-experiment/outputs_rerun/continuous_learning_v2/
-└── seed<seed>/MIMIC/stage_data_manifest.json
-```
-
-其中记录两个阶段六个子集的源行标识、哈希、类别计数、特征漂移和交集校验。HL 会检查现有清单与本次重建结果完全一致，不允许静默改变冻结划分。
+每个训练尝试包含 `stage_data_manifest.json`，记录六个子集的源行标识、类别计数、特征漂移和交集校验。
 
 ### 基线端点目录
 
 ```text
-experiment/outputs_rerun/continuous_learning_v2/
-└── seed<seed>/MIMIC/<模型>/<阶段名>/
+experiment/continuous_learning/log/
+└── seed<seed>/MIMIC/<模型>/run-<尝试编号>/<阶段名>/
 ```
 
 主要文件：
@@ -382,17 +326,16 @@ experiment/outputs_rerun/continuous_learning_v2/
 | `metrics.json` | 四项测试指标 |
 | `run_manifest.json` | Stage 1 或 Stage 2 直接训练协议 |
 | `continuation_manifest.json` | Stage 2 持续学习的源模型、迁移和防回放证据 |
-| `resolved_config.json` | 实际训练参数和预处理配置 |
+| `resolved_model_config.json` | 实际训练参数和预处理配置 |
 | `environment.json` | 依赖与运行环境 |
 | 模型文件 | 按模型类型保存的可重新加载产物 |
-| `elapsed.json` | 一个模型三端点的总耗时，位于模型根目录 |
-| `error.txt` | 模型组合失败时的完整堆栈，位于模型根目录 |
+| `error.txt` | 模型组合失败时的完整堆栈，位于尝试目录 |
 
 ### HL 端点目录
 
 ```text
-experiment/outputs_rerun/continuous_learning_v2/
-└── seed<seed>/MIMIC/HL/<阶段名>/<run_id>/
+experiment/continuous_learning/log/
+└── seed<seed>/MIMIC/HL/<阶段名>/run-<尝试编号>/
 ```
 
 所有成功端点包含：
@@ -403,13 +346,12 @@ experiment/outputs_rerun/continuous_learning_v2/
 | `probe_knowledge.md` | 当前阶段知识表 |
 | `heuristic_system.py` | 各轮规则版本 |
 | `evolution_results.txt` | 版本验证结果 |
-| `iteration_log.json` | 10 轮迭代记录 |
+| `iteration_log.json` | 最多 15 轮的实际迭代记录 |
 | `final_heuristic_model.py` | 最终白盒规则，可调用 `predict(features)` |
 | `final_comparison.txt` | 最终版本比较 |
 | `predictions.csv` | 800 条保留测试预测 |
 | `metrics.json` | 测试指标 |
 | `run_manifest.json` / `continuation_manifest.json` | 直接或持续端点协议 |
-| `elapsed.json` | 端点耗时 |
 | `error.txt` | 失败时的完整堆栈 |
 
 Stage 2 持续学习还包含：
@@ -429,7 +371,7 @@ uv run python \
   experiment/continuous_learning/verify_continuous_baselines_v2.py
 ```
 
-默认验证完整的：
+默认验证种子 `36 40 42`。验证全量重跑时，传入 `--seeds 36 38 40 42 44 46 48 50 52 54`，预期共 210 行。默认矩阵的行数如下。
 
 ```text
 (6 个基线 + HL) × 3 个种子 × 3 个端点 = 63 行
@@ -456,13 +398,13 @@ uv run python \
   --allow-partial
 ```
 
-`--allow-partial` 只放宽“必须包含完整 63 个组合”的要求；对当前存在结果的文件结构、预测、指标和清单检查仍会执行。
+`--allow-partial` 允许所选种子的部分端点缺失，仍检查已有结果、预测和清单。
 
 ## 结果解读与运行注意事项
 
 - 关键比较是同一模型、同一种子下 `stage2_continual_from_stage1_train40` 与 `stage2_direct_train40` 的差异。
 - Stage 1 与 Stage 2 测试集不同，不应直接把 Stage 1 指标变化解释为同一测试人群上的退化。
-- 三个种子应分别完成并汇总，避免单一 40 样本训练集造成偶然结论。
-- 基线和 HL 共用结果 CSV；局部补跑优先使用 `--resume`，完成后再运行验证器。
+- 各个种子应分别完成并汇总，避免单一 40 样本训练集造成偶然结论。
+- 基线和 MHL 共用结果 CSV，筛选运行按任务键合并结果。
 - HL 需要大量远程调用；可以先用 Stage 2 直接端点单种子检查环境，但持续学习比较必须同时具备同种子的完整 Stage 1 依赖。
-- 新 HL 任务必须使用唯一 `run_id`；产物目录是结果可追溯性的一部分，不应手工复用或覆盖。
+- 每次重新训练使用新的尝试目录，汇总表的 `out_dir` 指向当前产物。

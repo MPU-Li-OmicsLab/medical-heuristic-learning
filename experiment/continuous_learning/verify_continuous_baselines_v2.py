@@ -11,19 +11,19 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
 
-from continuous_baseline_v2 import (
+from experiment.continuous_learning.continuous_learning_experiment_common import (
     BASELINE_MODEL_NAMES,
+    DEFAULT_SEEDS,
+    OUTPUT_ROOT,
     REGIME_ORDER,
+    RESULTS_FILENAME,
     STAGE1_DIRECT,
     STAGE2_CONTINUAL,
     STAGE2_DIRECT,
 )
-from continuous_learning_experiment_common import DEFAULT_SEEDS
+from experiment.runtime import MHL_ITERATIONS, add_seed_options, artifact_hashes, selected_seeds
 from hl.metrics import compute_metrics
-from run_continuous_learning_baselines_v2 import RESULTS_PATH
 
 
 def _read_json(path: Path) -> dict:
@@ -38,28 +38,32 @@ def _find_stage_data_manifest(out_dir: Path) -> Path:
     raise FileNotFoundError(f"No stage_data_manifest.json found above {out_dir}")
 
 
-def verify(*, allow_partial: bool = False) -> dict:
-    if not RESULTS_PATH.exists():
-        raise FileNotFoundError(f"Results CSV does not exist: {RESULTS_PATH}")
-    results = pd.read_csv(RESULTS_PATH, keep_default_na=False)
+def verify(
+    *, allow_partial: bool = False, output_root: Path = OUTPUT_ROOT, seeds: tuple[int, ...] = DEFAULT_SEEDS,
+) -> dict:
+    results_path = output_root / RESULTS_FILENAME
+    if not results_path.exists():
+        raise FileNotFoundError(f"Results CSV does not exist: {results_path}")
+    results = pd.read_csv(results_path, keep_default_na=False)
     required_columns = {
         "模型", "数据集", "seed", "阶段", "ACC", "F1",
         "Sensitivity", "Specificity", "status", "error", "out_dir",
     }
     if set(results.columns) != required_columns:
         raise AssertionError(f"Unexpected result columns: {list(results.columns)}")
+    results = results[results["seed"].astype(int).isin(seeds)]
     keys = list(zip(results["模型"], results["seed"].astype(int), results["阶段"], strict=True))
     if len(keys) != len(set(keys)):
         raise AssertionError("Duplicate (model, seed, stage) result rows")
     expected_baselines = {
         (model, int(seed), stage)
         for model in BASELINE_MODEL_NAMES
-        for seed in DEFAULT_SEEDS
+        for seed in seeds
         for stage in REGIME_ORDER
     }
     expected_hl = {
         ("HL", int(seed), stage)
-        for seed in DEFAULT_SEEDS
+        for seed in seeds
         for stage in REGIME_ORDER
     }
     expected = expected_baselines | expected_hl
@@ -83,16 +87,10 @@ def verify(*, allow_partial: bool = False) -> dict:
             raise AssertionError(f"Metric outside [0,1] in result column {metric_name}")
 
     checked_predictions = 0
-    legacy_hl_rows = 0
     for row in results.to_dict(orient="records"):
         model = row["模型"]
         stage = row["阶段"]
         out_dir = Path(row["out_dir"])
-        # Preserve compatibility until the old Stage 1/continual HL rows are
-        # replaced. Their artifact paths belong to a former workspace.
-        if model == "HL" and stage != STAGE2_DIRECT and not (out_dir / "predictions.csv").exists():
-            legacy_hl_rows += 1
-            continue
         predictions_path = out_dir / "predictions.csv"
         metrics_path = out_dir / "metrics.json"
         if not predictions_path.exists() or not metrics_path.exists():
@@ -134,6 +132,22 @@ def verify(*, allow_partial: bool = False) -> dict:
             raise AssertionError(f"Manifest test_rows mismatch in {out_dir}")
         if model != "HL" and float(manifest["reload_max_abs_probability_diff"]) > 1e-6:
             raise AssertionError(f"Reload prediction mismatch in {out_dir}")
+        if model == "HL":
+            iterations = _read_json(out_dir / "iteration_log.json")
+            if manifest["iterations"] != MHL_ITERATIONS or manifest["iterations_executed"] != len(iterations):
+                raise AssertionError(f"MHL iteration log does not match its manifest: {out_dir}")
+            if not 1 <= len(iterations) <= MHL_ITERATIONS:
+                raise AssertionError(f"Unexpected number of MHL iteration records: {out_dir}")
+        if model == "HL" and stage == STAGE2_CONTINUAL:
+            source = manifest["source_stage1"]
+            stage1 = results.loc[
+                (results["模型"] == "HL") & (results["seed"] == row["seed"]) & (results["阶段"] == STAGE1_DIRECT)
+            ]
+            if stage1.empty or stage1["out_dir"].iloc[0] != source["out_dir"]:
+                raise AssertionError(f"Stage 2 used a different Stage 1 attempt: {out_dir}")
+            source_files = ("final_heuristic_model.py", "probe_univariate_results.csv", "probe_knowledge.md")
+            if artifact_hashes(Path(source["out_dir"]), source_files) != source["artifacts"]:
+                raise AssertionError(f"Stage 1 artifacts have changed: {out_dir}")
         if stage == STAGE2_DIRECT:
             if manifest.get("continuation_strategy") != "none_random_initialization":
                 raise AssertionError(f"Direct Stage 2 is not marked as random initialization: {out_dir}")
@@ -151,7 +165,7 @@ def verify(*, allow_partial: bool = False) -> dict:
         checked_predictions += len(predictions)
 
     for model in BASELINE_MODEL_NAMES:
-        for seed in DEFAULT_SEEDS:
+        for seed in seeds:
             subset = results.loc[(results["模型"] == model) & (results["seed"].astype(int) == int(seed))]
             if subset.empty:
                 if allow_partial:
@@ -185,7 +199,6 @@ def verify(*, allow_partial: bool = False) -> dict:
         "models": sorted(results["模型"].unique().tolist()),
         "seeds": sorted(int(seed) for seed in results["seed"].unique()),
         "prediction_rows_checked": int(checked_predictions),
-        "legacy_hl_rows_without_v2_artifact_check": int(legacy_hl_rows),
         "allow_partial": bool(allow_partial),
         "status": "ok",
     }
@@ -194,8 +207,11 @@ def verify(*, allow_partial: bool = False) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify continual-learning baseline and HL artifacts.")
     parser.add_argument("--allow-partial", action="store_true")
+    parser.add_argument("--output-root", type=Path, default=OUTPUT_ROOT)
+    add_seed_options(parser, DEFAULT_SEEDS)
     args = parser.parse_args()
-    print(json.dumps(verify(allow_partial=bool(args.allow_partial)), ensure_ascii=False, indent=2))
+    verified = verify(allow_partial=args.allow_partial, output_root=args.output_root, seeds=selected_seeds(args))
+    print(json.dumps(verified, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
