@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from openai import OpenAI
 
@@ -34,6 +35,10 @@ class LLMClient:
         self._model = model_name
         self._temperature = temperature
         self._extra_body = dict(extra_body) if extra_body is not None else None
+        self._uses_deepseek_thinking = (
+            urlsplit(base_url).hostname == "api.deepseek.com"
+            or model_name.rsplit("/", 1)[-1].lower().startswith("deepseek-")
+        )
         self._thinking_mode = None if thinking_mode is None else bool(thinking_mode)
         self._thinking_strength = self._normalize_thinking_strength(thinking_strength)
         if self._thinking_mode is False and self._thinking_strength is not None:
@@ -53,27 +58,14 @@ class LLMClient:
         return normalized
 
     def _extra_body_for_request(self) -> dict | None:
-        """Build the extra_body payload from the explicit thinking-mode controls.
-
-        Rules:
-
-        * An existing 'thinking' key in extra_body always wins: old callers
-          that controlled DeepSeek thinking through extra_body keep working.
-        * thinking_mode=None (the default) sends nothing, so the backend's
-          official default applies (DeepSeek enables thinking mode by default).
-        * thinking_mode=True adds '{"thinking": {"type": "enabled"}}'.
-        * thinking_mode=False adds '{"thinking": {"type": "disabled"}}'.
-        * A thinking_strength without an explicit mode implies thinking_mode=True,
-          because reasoning_effort only exists while thinking is enabled.
-        """
+        """Build the vendor payload, preserving explicit thinking controls."""
         extra_body = dict(self._extra_body) if self._extra_body else {}
         if "thinking" not in extra_body:
-            if self._thinking_mode is True:
-                extra_body["thinking"] = {"type": "enabled"}
-            elif self._thinking_mode is False:
-                extra_body["thinking"] = {"type": "disabled"}
-            elif self._thinking_strength is not None:
-                extra_body["thinking"] = {"type": "enabled"}
+            mode = self._thinking_mode
+            if mode is None and self._uses_deepseek_thinking and self._thinking_strength is not None:
+                mode = True
+            if mode is not None:
+                extra_body["thinking"] = {"type": "enabled" if mode else "disabled"}
         return extra_body or None
 
     def _chat_kwargs(self, messages: list[ChatMessage], *, json_mode: bool) -> dict:
@@ -89,12 +81,8 @@ class LLMClient:
         if extra_body is not None:
             kwargs["extra_body"] = extra_body
 
-        # reasoning_effort only makes sense while thinking is enabled. Omitting it
-        # uses the backend's official default (DeepSeek: effort "high").
-        thinking_is_on = self._thinking_mode is True or (
-            self._thinking_mode is None and self._thinking_strength is not None
-        )
-        if thinking_is_on and self._thinking_strength is not None:
+        # OpenAI-compatible APIs can control reasoning directly through reasoning_effort.
+        if self._thinking_strength is not None and self._thinking_mode is not False:
             thinking_body = extra_body.get("thinking") if extra_body is not None else None
             if not (isinstance(thinking_body, dict) and thinking_body.get("type") == "disabled"):
                 kwargs["reasoning_effort"] = self._thinking_strength

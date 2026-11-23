@@ -69,12 +69,45 @@ def test_llm_client_reads_api_key_from_environment(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize("strength", ["low", "medium", "high", "xhigh", "max"])
-def test_thinking_strength_is_normalized_and_sent(strength: str) -> None:
-    client = _client(thinking_strength=f" {strength.upper()} ")
+@pytest.mark.parametrize(
+    ("base_url", "model_name"),
+    [
+        ("https://api.deepseek.com/v1", "deepseek-v4-flash"),
+        ("https://llm.invalid/v1", "deepseek-ai/DeepSeek-R1"),
+    ],
+)
+def test_deepseek_thinking_strength_is_normalized_and_sent(
+    strength: str, base_url: str, model_name: str,
+) -> None:
+    client = _client(base_url=base_url, model_name=model_name, thinking_strength=f" {strength.upper()} ")
     kwargs = client._chat_kwargs([ChatMessage("user", "hello")], json_mode=False)
 
     assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
     assert kwargs["reasoning_effort"] == strength
+
+
+@pytest.mark.parametrize("strength", ["low", "medium", "high", "xhigh", "max"])
+def test_openai_proxy_forwards_thinking_strength_as_reasoning_effort(strength: str) -> None:
+    client = _client(
+        base_url="http://127.0.0.1:55143/v1", model_name="gpt-6.1-sol", thinking_strength=strength,
+    )
+    messages = [ChatMessage("user", "Return the answer.")]
+    client.chat_text(messages)
+    client.chat_json(messages)
+
+    requests = _FakeOpenAI.instances[0].chat.completions.calls
+    assert len(requests) == 2
+    for request in requests:
+        assert request["reasoning_effort"] == strength
+        assert "extra_body" not in request
+
+
+def test_explicit_thinking_still_enables_the_vendor_field_for_gateway_aliases() -> None:
+    client = _client(thinking_mode=True, thinking_strength="high")
+    kwargs = client._chat_kwargs([ChatMessage("user", "hello")], json_mode=False)
+
+    assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert kwargs["reasoning_effort"] == "high"
 
 
 def test_explicit_thinking_disable_is_sent_without_reasoning_effort() -> None:

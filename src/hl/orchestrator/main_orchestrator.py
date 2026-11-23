@@ -80,7 +80,8 @@ def run_heuristic_learning(
     if run_cfg.llm_enabled:
         log_progress(
             "HL",
-            f"Initializing LLM client with model={llm_cfg.model_name}, thinking_mode={llm_cfg.thinking_mode}.",
+            f"Initializing LLM client with model={llm_cfg.model_name}, "
+            f"thinking_strength={llm_cfg.thinking_strength}, thinking_mode={llm_cfg.thinking_mode}.",
         )
         client = LLMClient(
             base_url=llm_cfg.base_url,
