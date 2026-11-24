@@ -13,9 +13,11 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from multiprocessing import get_context
+from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -25,6 +27,7 @@ from uuid import uuid4
 MHL_ITERATIONS = 15
 METRIC_COLUMNS = ("ACC", "F1", "Sensitivity", "Specificity")
 CONFUSION_COLUMNS = ("TP", "FP", "FN", "TN")
+_task_progress: ContextVar[tuple[Synchronized, int] | None] = ContextVar("task_progress", default=None)
 
 
 def add_seed_options(parser: argparse.ArgumentParser, defaults: tuple[int, ...]) -> None:
@@ -43,16 +46,46 @@ def add_output_options(parser: argparse.ArgumentParser, output_root: Path) -> No
     parser.add_argument("--retry-errors", action="store_true", help="Compatibility flag; failed tasks are retried by default")
 
 
-def run_jobs(jobs: Iterable[Callable[[], Any]], workers: int) -> Iterator[Any]:
+def _init_task_progress(completed: Synchronized, total: int) -> None:
+    _task_progress.set((completed, total))
+
+
+def _log_task(message: str, *, finished: bool = False) -> None:
+    progress = _task_progress.get()
+    if progress is None:
+        print(f"[experiment] {message}", flush=True)
+        return
+    completed, total = progress
+    with completed.get_lock():
+        if finished:
+            completed.value += 1
+        print(f"[experiment] {message} progress={completed.value}/{total}", flush=True)
+
+
+def run_jobs(jobs: Iterable[Callable[[], Any]], workers: int, *, tasks_per_job: int = 1) -> Iterator[Any]:
+    """Run a batch and share a progress count for its TaskArtifacts.run calls."""
     if workers < 1:
         raise ValueError("--workers must be positive")
     jobs = list(jobs)
-    if workers == 1 or len(jobs) <= 1:
-        for job in jobs:
-            yield job()
+    if not jobs:
         return
     # Spawn avoids inheriting CUDA and numerical-library state from the caller.
-    with ProcessPoolExecutor(max_workers=min(workers, len(jobs)), mp_context=get_context("spawn")) as executor:
+    context = get_context("spawn")
+    completed = context.Value("q", 0)
+    total = len(jobs) * tasks_per_job
+    if workers == 1 or len(jobs) <= 1:
+        for job in jobs:
+            token = _task_progress.set((completed, total))
+            try:
+                result = job()
+            finally:
+                _task_progress.reset(token)
+            yield result
+        return
+    with ProcessPoolExecutor(
+        max_workers=min(workers, len(jobs)), mp_context=context,
+        initializer=_init_task_progress, initargs=(completed, total),
+    ) as executor:
         for future in as_completed([executor.submit(job) for job in jobs]):
             yield future.result()
 
@@ -238,6 +271,7 @@ class TaskArtifacts:
         row_keys: Sequence[dict],
         rerun_existing: bool = False,
         run_label: str = "",
+        trains_model: bool = True,
     ) -> list[dict]:
         with file_lock(self.directory / ".task.lock"):
             trained_attempt = next(self._trained_attempts(), None)
@@ -246,16 +280,20 @@ class TaskArtifacts:
                 rows = self._completed_rows(attempt, trained)
                 if rows is not None:
                     report.update(rows)
-                    print(f"[experiment] reuse {attempt}", flush=True)
+                    _log_task(f"reuse match=complete train=no {attempt}", finished=True)
                     return rows
-                print(f"[experiment] resume evaluation {attempt}", flush=True)
+                _log_task(f"resume evaluation match=trained train=no {attempt}")
             else:
                 suffix = f"-{run_label}" if run_label else ""
                 attempt = self.directory / f"run-{time.time_ns():020d}-{uuid4().hex[:8]}{suffix}"
                 attempt.mkdir()
                 trained = None
                 write_json(attempt / "task_config.json", self.configuration)
-                print(f"[experiment] train {attempt}", flush=True)
+                match = "trained" if trained_attempt else "none"
+                action = "train" if trains_model else "evaluate existing model"
+                training = "yes" if trains_model else "no"
+                reason = " reason=rerun_existing" if rerun_existing else ""
+                _log_task(f"{action} match={match} train={training}{reason} {attempt}")
 
             try:
                 if trained is None:
@@ -280,7 +318,7 @@ class TaskArtifacts:
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 (attempt / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
-                print(f"[experiment] error {attempt}: {error}", flush=True)
+                outcome = f"error {attempt}: {error}"
                 previous = self.completed()
                 rows = previous[1] if previous else [
                     {**key, "status": "error", "error": error, "out_dir": str(attempt)}
@@ -288,5 +326,7 @@ class TaskArtifacts:
                 ]
             else:
                 (attempt / "error.txt").unlink(missing_ok=True)
+                outcome = f"finished {attempt}"
             report.update(rows)
+            _log_task(outcome, finished=True)
             return rows

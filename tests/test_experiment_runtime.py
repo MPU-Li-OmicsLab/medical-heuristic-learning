@@ -24,7 +24,7 @@ from experiment.runtime import CsvReport, TaskArtifacts, read_json, run_jobs, wr
 from experiment.valratio import run_valratio_hl as valratio
 
 
-def test_task_recovers_or_retrains_from_artifacts(tmp_path):
+def test_task_recovers_or_retrains_from_artifacts(tmp_path, capsys):
     report = CsvReport(tmp_path / "results.csv", ("model", "status", "error", "out_dir"), ("model",))
     key = {"model": "MHL"}
     task = TaskArtifacts(tmp_path / "MHL", {"iterations": 15}, ("model.txt",), ("metrics.json",))
@@ -43,21 +43,25 @@ def test_task_recovers_or_retrains_from_artifacts(tmp_path):
         return current.run(train=train, evaluate=evaluate, report=report, row_keys=[key], **kwargs)
 
     legacy = run(replace(task, configuration={"iterations": 10}))
+    capsys.readouterr()
     rows = run()
     attempt = Path(rows[0]["out_dir"])
     assert rows != legacy
     assert calls == ["train", "evaluate", "train", "evaluate"]
+    assert "[experiment] train match=none train=yes" in capsys.readouterr().out
     calls.clear()
 
     report.path.unlink()
     report.update([{"model": "Other", "status": "ok"}])
     assert run() == rows
     assert calls == []
+    assert "[experiment] reuse match=complete train=no" in capsys.readouterr().out
     assert {row["model"] for row in report.read()} == {"MHL", "Other"}
 
     (attempt / "metrics.json").unlink()
     assert run() == rows
     assert calls == ["evaluate"]
+    assert "[experiment] resume evaluation match=trained train=no" in capsys.readouterr().out
     calls.clear()
 
     def interrupted(out_dir):
@@ -68,6 +72,7 @@ def test_task_recovers_or_retrains_from_artifacts(tmp_path):
         task.run(
             train=interrupted, evaluate=evaluate, report=report, row_keys=[key], rerun_existing=True,
         )
+    assert "[experiment] train match=trained train=yes reason=rerun_existing" in capsys.readouterr().out
     assert run() == rows
     assert calls == []
 
@@ -77,30 +82,43 @@ def test_task_recovers_or_retrains_from_artifacts(tmp_path):
 
 
 def _seed_probe(root: Path, seed: int, other: int) -> tuple[int, int]:
-    (root / str(seed)).touch()
-    deadline = time.monotonic() + 10
-    while not (root / str(other)).exists():
-        if time.monotonic() > deadline:
-            raise AssertionError("The other seed did not start while this seed was running")
-        time.sleep(0.01)
-    report = CsvReport(root / "results.csv", ("seed",), ("seed",))
-    report.update([{"seed": seed}])
+    def train(_):
+        (root / str(seed)).touch()
+        deadline = time.monotonic() + 10
+        while not (root / str(other)).exists():
+            if time.monotonic() > deadline:
+                raise AssertionError("The other seed did not start while this seed was running")
+            time.sleep(0.01)
+
+    key = {"seed": seed}
+    report = CsvReport(root / "results.csv", ("seed", "status"), ("seed",))
+    task = TaskArtifacts(root / f"seed{seed}", {}, (), ())
+    task.run(train=train, evaluate=lambda _: [{**key, "status": "ok"}], report=report, row_keys=[key])
     return seed, os.getpid()
 
 
-def test_seed_jobs_run_in_different_processes_at_the_same_time(tmp_path):
+def test_seed_jobs_run_in_different_processes_at_the_same_time(tmp_path, capfd):
     jobs = [partial(_seed_probe, tmp_path, 36, 38), partial(_seed_probe, tmp_path, 38, 36)]
     results = dict(run_jobs(jobs, workers=2))
     assert set(results) == {36, 38}
     assert results[36] != results[38]
-    assert set(pd.read_csv(tmp_path / "results.csv")["seed"]) == {36, 38}
+    rows = pd.read_csv(tmp_path / "results.csv")
+    assert set(rows["seed"]) == {36, 38}
+    assert set(rows["status"]) == {"ok"}
+    logs = capfd.readouterr().out.splitlines()
+    assert [line.rsplit(" ", 1)[-1] for line in logs if line.startswith("[experiment] train ")] == [
+        "progress=0/2", "progress=0/2",
+    ]
+    assert [line.rsplit(" ", 1)[-1] for line in logs if line.startswith("[experiment] finished ")] == [
+        "progress=1/2", "progress=2/2",
+    ]
 
 
 @pytest.mark.parametrize(
     ("name", "dependency"),
     [("DecisionTree", None), ("LogisticRegression", None), ("LightGBM", "lightgbm"), ("XGBoost", "xgboost")],
 )
-def test_contrast2_balance_pairs_share_splits_and_restore_predictions(tmp_path, monkeypatch, name, dependency):
+def test_contrast2_balance_pairs_share_splits_and_restore_predictions(tmp_path, monkeypatch, capsys, name, dependency):
     if dependency:
         pytest.importorskip(dependency)
         monkeypatch.setitem(STANDARD_MODEL_PARAMS[name], "n_estimators", 4)
@@ -146,9 +164,19 @@ def test_contrast2_balance_pairs_share_splits_and_restore_predictions(tmp_path, 
     original = prediction_path.read_bytes()
     prediction_path.unlink()
     report.unlink()
-    contrast2.run_contrast2(36, **kwargs)
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", [
+        contrast2.__file__, "--seed", "36", "--output-root", str(out), "--models", f"{name},{balanced}",
+        "--datasets", "UKB", "UKB", "--train-totals", "66", "66", "--ratios", "1:1", "1:10", "10:1", "1:1",
+    ])
+    contrast2.main()
     pd.testing.assert_frame_equal(pd.read_csv(report), rows)
     assert prediction_path.read_bytes() == original
+    logs = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("[experiment] resume evaluation ") for line in logs)
+    assert [
+        line.rsplit(" ", 1)[-1] for line in logs if line.startswith(("[experiment] reuse ", "[experiment] finished "))
+    ] == [f"progress={current}/6" for current in range(1, 7)]
 
 
 @pytest.mark.parametrize("name", ["FT-Transformer", "ResNet"])
@@ -269,7 +297,7 @@ def test_mhl_runner_uses_its_own_env_or_cli_api_config(
     assert all(cli_key not in path.read_text(encoding="utf-8") for path in root.rglob("*.json"))
 
 
-def test_ablation_defaults_to_balanced_disjoint_splits(tmp_path, monkeypatch):
+def test_ablation_defaults_to_balanced_disjoint_splits(tmp_path, monkeypatch, capsys):
     source = tmp_path / "imbalanced.csv"
     labels = [0] * 1200 + [1] * 1002
     pd.DataFrame({"sample_id": range(len(labels)), "label": labels}).to_csv(source, index=False)
@@ -290,6 +318,9 @@ def test_ablation_defaults_to_balanced_disjoint_splits(tmp_path, monkeypatch):
          "--output-root", str(output)],
     )
     run_ablation.main()
+    logs = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("[experiment] train ") and line.endswith("progress=0/1") for line in logs)
+    assert any(line.startswith("[experiment] finished ") and line.endswith("progress=1/1") for line in logs)
     result = pd.read_csv(output / "ablation_balanced_seed42.csv").iloc[0]
     assert result["status"] == "ok"
     out_dir = Path(result["out_dir"])
@@ -305,9 +336,13 @@ def test_ablation_defaults_to_balanced_disjoint_splits(tmp_path, monkeypatch):
 
     run_ablation.main()
     assert len(fit_rows) == 1
+    logs = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("[experiment] reuse ") and line.endswith("progress=1/1") for line in logs)
 
 
-def test_valratio_trains_once_and_only_repairs_the_missing_evaluation(tmp_path, monkeypatch, experiment_llm_models):
+def test_valratio_trains_once_and_only_repairs_the_missing_evaluation(
+    tmp_path, monkeypatch, capsys, experiment_llm_models,
+):
     src = tmp_path / "data.csv"
     pd.DataFrame({"feature": np.arange(160), "label": np.tile([0, 1], 80)}).to_csv(src, index=False)
     monkeypatch.setattr(valratio, "CSV_PATH", src)
@@ -351,6 +386,12 @@ def test_valratio_trains_once_and_only_repairs_the_missing_evaluation(tmp_path, 
     assert len(evaluated) == 1
     assert len(pd.read_csv(report)) == 7
 
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--model-path", str(out_dir / mhl.MODEL_FILE)])
+    valratio.main()
+    assert training == [38]
+    assert "[experiment] evaluate existing model match=none train=no" in capsys.readouterr().out
+
 
 @pytest.fixture
 def small_continual_data(tmp_path):
@@ -370,7 +411,7 @@ def small_continual_data(tmp_path):
 
 
 def test_continual_mhl_uses_the_current_stage1_for_its_seed(
-    tmp_path, monkeypatch, small_continual_data, experiment_llm_models,
+    tmp_path, monkeypatch, capsys, small_continual_data, experiment_llm_models,
 ):
     settings = small_continual_data
     monkeypatch.setattr(continual, "get_default_experiment_settings", lambda: settings)
@@ -410,9 +451,14 @@ def test_continual_mhl_uses_the_current_stage1_for_its_seed(
     assert len(continual.results_report(root).read()) == 2
     assert trained == [continual.STAGE2_DIRECT, continual.STAGE2_DIRECT]
     trained.clear()
+    capsys.readouterr()
     result = continual.run_hl_experiments_v2(**kwargs)
     assert len(result) == 6
     assert trained == [continual.STAGE1_DIRECT, continual.STAGE2_CONTINUAL] * 2
+    logs = capsys.readouterr().out.splitlines()
+    assert [
+        line.rsplit(" ", 1)[-1] for line in logs if line.startswith(("[experiment] reuse ", "[experiment] finished "))
+    ] == [f"progress={current}/6" for current in range(1, 7)]
     original = next(row.out_dir for row in result if row.stage == continual.STAGE2_CONTINUAL and row.seed == 36)
     trained.clear()
     (root / continual.RESULTS_FILENAME).unlink()
@@ -426,6 +472,7 @@ def test_continual_mhl_uses_the_current_stage1_for_its_seed(
     assert next(row.out_dir for row in result if row.stage == continual.STAGE2_CONTINUAL and row.seed == 36) != original
 
     trained.clear()
+    capsys.readouterr()
     mismatched_options = llm_options | {"llm_thinking_strength": "max"}
     result = continual.run_hl_experiments_v2(
         stages=("stage1-to-stage2",), seeds=(36,), output_root=root, **mismatched_options,
@@ -434,6 +481,10 @@ def test_continual_mhl_uses_the_current_stage1_for_its_seed(
     assert mismatched.status == "error"
     assert "same LLM configuration" in mismatched.error
     assert trained == []
+    assert any(
+        line.startswith("[experiment] error ") and line.endswith("progress=1/1")
+        for line in capsys.readouterr().out.splitlines()
+    )
 
 
 def test_continual_baseline_repairs_one_endpoint_without_training_again(tmp_path, monkeypatch, small_continual_data):

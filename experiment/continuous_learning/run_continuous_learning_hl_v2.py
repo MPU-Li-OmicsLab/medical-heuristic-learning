@@ -273,7 +273,7 @@ def run_hl_experiments_v2(
         )
         for seed in dict.fromkeys(seeds)
     )
-    for _ in run_jobs(jobs, workers):
+    for _ in run_jobs(jobs, workers, tasks_per_job=len(stages)):
         pass
     return [ModelStageResult.from_row(row) for row in results_report(output_root).read()]
 

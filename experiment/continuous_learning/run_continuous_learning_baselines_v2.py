@@ -183,14 +183,15 @@ def run_baseline_experiments_v2(
     rerun_existing: bool = False,
 ) -> list[ModelStageResult]:
     output_root = output_root.resolve()
+    models = tuple(dict.fromkeys(models))
     jobs = (
         partial(
-            _run_seed, seed=seed, models=tuple(dict.fromkeys(models)), output_root=output_root,
+            _run_seed, seed=seed, models=models, output_root=output_root,
             rerun_existing=rerun_existing,
         )
         for seed in dict.fromkeys(seeds)
     )
-    for _ in run_jobs(jobs, workers):
+    for _ in run_jobs(jobs, workers, tasks_per_job=len(models)):
         pass
     return [ModelStageResult.from_row(row) for row in results_report(output_root).read()]
 

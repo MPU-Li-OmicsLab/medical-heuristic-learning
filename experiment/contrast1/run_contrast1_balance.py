@@ -120,15 +120,17 @@ def main() -> None:
     add_output_options(parser, OUTPUT_ROOT)
     args = parser.parse_args()
     models = parse_model_names(args.models)
+    train_sizes = tuple(dict.fromkeys(args.train_sizes))
+    datasets = tuple(dict.fromkeys(args.datasets))
     jobs = (
         partial(
-            run_contrast_balance, seed, models=models,
-            train_sizes=tuple(args.train_sizes),
-            datasets=tuple(args.datasets), output_root=args.output_root, rerun_existing=args.rerun_existing,
+            run_contrast_balance, seed, models=models, train_sizes=train_sizes,
+            datasets=datasets, output_root=args.output_root, rerun_existing=args.rerun_existing,
         )
         for seed in selected_seeds(args)
     )
-    for path in run_jobs(jobs, args.workers):
+    tasks_per_seed = len(datasets) * len(train_sizes) * len(models)
+    for path in run_jobs(jobs, args.workers, tasks_per_job=tasks_per_seed):
         print(f"contrast1_balance_csv={path}", flush=True)
 
 

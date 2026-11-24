@@ -427,7 +427,10 @@ def _run_seed(
         )
         return rows
 
-    task.run(train=train, evaluate=evaluate, report=report, row_keys=row_keys, rerun_existing=rerun_existing)
+    task.run(
+        train=train, evaluate=evaluate, report=report, row_keys=row_keys,
+        rerun_existing=rerun_existing, trains_model=model_path is None,
+    )
     return report.path
 
 

@@ -158,15 +158,18 @@ def main() -> None:
     add_output_options(parser, OUTPUT_ROOT)
     args = parser.parse_args()
     models = parse_model_names(args.models, available=CONTRAST2_MODEL_NAMES)
+    train_totals = tuple(dict.fromkeys(args.train_totals))
+    ratios = tuple(ratio_map[name] for name in dict.fromkeys(args.ratios))
+    datasets = tuple(dict.fromkeys(args.datasets))
     jobs = (
         partial(
-            run_contrast2, seed, models=models,
-            train_totals=tuple(args.train_totals), ratios=tuple(ratio_map[name] for name in args.ratios),
-            datasets=tuple(args.datasets), output_root=args.output_root, rerun_existing=args.rerun_existing,
+            run_contrast2, seed, models=models, train_totals=train_totals, ratios=ratios,
+            datasets=datasets, output_root=args.output_root, rerun_existing=args.rerun_existing,
         )
         for seed in selected_seeds(args)
     )
-    for path in run_jobs(jobs, args.workers):
+    tasks_per_seed = len(datasets) * len(train_totals) * len(ratios) * len(models)
+    for path in run_jobs(jobs, args.workers, tasks_per_job=tasks_per_seed):
         print(f"contrast2_csv={path}", flush=True)
 
 
