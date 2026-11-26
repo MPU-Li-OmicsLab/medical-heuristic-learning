@@ -118,7 +118,7 @@ uv run python experiment/contrast0/run_contrast0.py \
 uv run python experiment/contrast0/run_contrast0.py --seeds 36 38 40 --workers 3
 ```
 
-`--workers` 限制整条命令同时执行的 MHL 任务数，任务按不同种子交替调度。
+默认最多并行执行 5 个 MHL 任务。每个模型、数据集和种子组合是一个独立任务。用 `--workers` 调整并发数，`--workers 1` 为串行。
 
 ### 续跑、重试和强制重跑
 
@@ -132,7 +132,7 @@ uv run python experiment/contrast0/run_contrast0.py --seeds 36 38 40 --workers 3
 | `--seeds` | `36 40 42` | 一个或多个随机种子 |
 | `--seed` | 无 | 单种子快捷覆盖；设置后覆盖 `--seeds` |
 | `--datasets` | `UKB YHD` | 一个或两个数据集 |
-| `--workers` | `1` | LLM 任务并发进程数 |
+| `--workers` | `5` | LLM 任务并发进程数 |
 | `--output-root` | `experiment/contrast0/log` | 产物目录和续跑检查范围 |
 | `--rerun-existing` | 关闭 | 强制重新执行当前筛选出的已有项 |
 

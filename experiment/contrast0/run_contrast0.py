@@ -29,7 +29,7 @@ class ModelSpec:
     base_url: str
     api_key_env: str
     model_name: str
-    temperature: float
+    temperature: float | None
     extra_body: dict | None = None
     thinking_mode: bool | None = None
     thinking_strength: str | None = None
@@ -48,6 +48,9 @@ def _build_model_specs() -> tuple[ModelSpec, ...]:
         vveai_base = vveai_base + "/v1"
     vveai_gemini_key_env = os.getenv("CONTRAST0_VVEAI_GEMINI_KEY_ENV", "VVEAI_GEMINI_API_KEY")
     vveai_gpt55_key_env = os.getenv("CONTRAST0_VVEAI_GPT55_KEY_ENV", "VVEAI_GPT55_API_KEY")
+
+    gpt62_base = os.getenv("CONTRAST0_GPT62_BASE_URL", "http://127.0.0.1:55143/v1")
+    gpt62_key_env = os.getenv("CONTRAST0_GPT62_KEY_ENV", "MHL_API_KEY")
 
     return (
         ModelSpec(
@@ -107,6 +110,25 @@ def _build_model_specs() -> tuple[ModelSpec, ...]:
             model_name="gpt-5.5",
             temperature=0.0,
         ),
+        *(
+            ModelSpec(
+                display_name=f"gpt-6.2-sol-{strength}",
+                base_url=gpt62_base,
+                api_key_env=gpt62_key_env,
+                model_name="gpt-6.2-sol",
+                temperature=None,
+                thinking_strength=strength,
+            )
+            for strength in ("low", "medium", "high", "xhigh")
+        ),
+        ModelSpec(
+            display_name="gpt-6.2-astra-medium",
+            base_url=gpt62_base,
+            api_key_env=gpt62_key_env,
+            model_name="gpt-6.2-astra",
+            temperature=None,
+            thinking_strength="medium",
+        ),
     )
 
 
@@ -125,12 +147,21 @@ def parse_model_names(value: str, specs: tuple[ModelSpec, ...]) -> tuple[ModelSp
 
 
 
+def _report_path(output_root: Path, seed: int) -> Path:
+    path = output_root / f"contrast0_seed{seed}.csv"
+    if output_root == (script_dir / "log").resolve() and not path.exists():
+        previous_path = script_dir / f"contrast0_rerun_seed{seed}.csv"
+        if previous_path.is_file():
+            return previous_path
+    return path
+
+
 def _run_one(
     *, ds: DatasetSpec, ms: ModelSpec, seed: int, output_root: Path, rerun_existing: bool,
 ) -> Path:
     train_total = 1000
     row_key = {"大模型": ms.display_name, "数据集": ds.name}
-    report = CsvReport(output_root / f"contrast0_seed{seed}.csv", FIELDNAMES, tuple(row_key))
+    report = CsvReport(_report_path(output_root, seed), FIELDNAMES, tuple(row_key))
     llm_params = asdict(ms)
     del llm_params["display_name"]
     run_tabular_mhl(
@@ -187,14 +218,14 @@ def run_contrast0(
         seeds=(seed,), model_specs=model_specs, datasets=datasets,
         workers=workers, output_root=output_root, rerun_existing=rerun_existing,
     )
-    return output_root.resolve() / f"contrast0_seed{seed}.csv"
+    return _report_path(output_root.resolve(), seed)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the MHL LLM-backend contrast.")
     parser.add_argument("--models", default="all", help="all or comma-separated model display names")
     parser.add_argument("--datasets", nargs="+", choices=[ds.name for ds in ALL_DATASETS], default=[ds.name for ds in ALL_DATASETS])
-    parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent MHL tasks")
+    parser.add_argument("--workers", type=int, default=5, help="Maximum concurrent MHL tasks (default: %(default)s)")
     add_seed_options(parser, EXPERIMENT_SEEDS)
     add_output_options(parser, script_dir / "log")
     args = parser.parse_args()
