@@ -21,7 +21,7 @@ class LLMClient:
         base_url: str,
         api_key_env: str,
         model_name: str,
-        temperature: float = 0.3,
+        temperature: float | None = 0.3,
         api_key: str | None = None,
         extra_body: dict | None = None,
         thinking_mode: bool | None = None,
@@ -72,8 +72,9 @@ class LLMClient:
         kwargs = {
             "model": self._model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "temperature": self._temperature,
         }
+        if self._temperature is not None:
+            kwargs["temperature"] = self._temperature
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
 

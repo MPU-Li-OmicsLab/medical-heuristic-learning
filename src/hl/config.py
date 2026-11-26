@@ -17,7 +17,7 @@ class LLMConfig:
     api_key: str | None = None
     api_key_env: str = "DEEPSEEK_API_KEY"
     model_name: str = "deepseek-v4-pro"
-    temperature: float = 0.3
+    temperature: float | None = 0.3
     extra_body: dict | None = None
     # DeepSeek thinking-mode controls. Both fields are optional and append-only,
     # so configs created before this change keep working unchanged.
