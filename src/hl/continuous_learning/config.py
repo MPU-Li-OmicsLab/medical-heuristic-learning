@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from hl.config import DEFAULT_METRIC_PRIORITY
 from hl.result import RunResult
 
 
@@ -20,7 +21,7 @@ class ContinuousLearningConfig:
     drift: DriftConfig = field(default_factory=DriftConfig)
     output_dir: Path | None = None
     iterations: int = 10
-    metric_priority: tuple[str, ...] = ("F1", "ACC", "Sensitivity","Specificity")
+    metric_priority: tuple[str, ...] = DEFAULT_METRIC_PRIORITY
     run_univariate_probe: bool = True
     run_knowledge_probe: bool = True
     run_v0_generation: bool = True

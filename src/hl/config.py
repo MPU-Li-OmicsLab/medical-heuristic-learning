@@ -9,6 +9,14 @@ from pathlib import Path
 # the aliases medium and xhigh (both are mapped to "high" server-side).
 # See https://api-docs.deepseek.com/zh-cn/guides/thinking_mode
 THINKING_STRENGTH_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+DEFAULT_METRIC_PRIORITY: tuple[str, ...] = (
+    "Macro-F1",
+    "Micro-F1",
+    "ACC",
+    "F1",
+    "Sensitivity",
+    "Specificity",
+)
 
 
 @dataclass(frozen=True)
@@ -31,7 +39,7 @@ class LLMConfig:
 class RunConfig:
     output_dir: Path | None = None
     iterations: int = 10
-    metric_priority: tuple[str, ...] = ("F1", "ACC", "Sensitivity","Specificity")
+    metric_priority: tuple[str, ...] = DEFAULT_METRIC_PRIORITY
     train_baselines: bool = False
     run_univariate_probe: bool = True
     run_knowledge_probe: bool = True
