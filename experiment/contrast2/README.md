@@ -100,7 +100,7 @@ export DEEPSEEK_API_KEY="你的密钥"
 | `XGBoost-Balance` | `scale_pos_weight` 等于实际训练集的负例数除以正例数 |
 | `FT-Transformer-Balance`、`ResNet-Balance` | DeepTab 的 `balanced_sampler=True` |
 
-每种比例都运行这六组配对。训练清单记录实际类别数、平衡参数和训练源行哈希。基线以正类概率 `>= 0.5` 判定为 1，在平衡测试集上报告 Accuracy、F1、Sensitivity、Specificity 以及 TP、FP、FN、TN。
+每种比例都运行这六组配对。训练清单记录实际类别数、平衡参数和训练源行哈希。基线以正类概率 `>= 0.5` 判定为 1，在平衡测试集上报告 Macro-F1、Micro-F1、ACC、F1、Sensitivity、Specificity 以及 TP、FP、FN、TN。
 
 默认完整基线矩阵共有：
 
@@ -196,7 +196,7 @@ experiment/contrast2/log/
 └── seed<seed>/<数据集>/train<总量>/ratio<正>_<负>/<模型>/run-<尝试编号>/
 ```
 
-汇总 CSV 包含模型、数据集、训练总量、类别比例、四项指标、TP、FP、FN、TN、`status` 和 `error`。任务目录包含：
+汇总 CSV 包含模型、数据集、训练总量、类别比例、六项指标、TP、FP、FN、TN、`status` 和 `error`。任务目录包含：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -218,7 +218,7 @@ experiment/contrast2/log/
 └── seed<seed>/<数据集>/train<训练总量>/ratio<正>_<负>/MHL/run-<尝试编号>/
 ```
 
-MHL 汇总包含训练比例、四项指标、TP、FP、FN、TN、任务状态和产物目录。每次成功运行保存最终规则、测试预测和划分清单。
+MHL 汇总包含训练比例、六项指标、TP、FP、FN、TN、任务状态和产物目录。每次成功运行保存最终规则、测试预测和划分清单。
 
 ## 补全历史 HL 汇总的混淆矩阵
 

@@ -7,7 +7,7 @@ baseline and HL runners. It contains no training logic.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -131,6 +131,8 @@ class ModelStageResult:
     dataset: str
     seed: int
     stage: str
+    macro_f1: str = field(default="", kw_only=True)
+    micro_f1: str = field(default="", kw_only=True)
     acc: str
     f1: str
     sensitivity: str
@@ -143,6 +145,7 @@ class ModelStageResult:
     def from_row(cls, row: dict) -> ModelStageResult:
         return cls(
             model=row["模型"], dataset=row["数据集"], seed=int(row["seed"]), stage=row["阶段"],
+            macro_f1=row.get("Macro-F1", ""), micro_f1=row.get("Micro-F1", ""),
             acc=row["ACC"], f1=row["F1"], sensitivity=row["Sensitivity"], specificity=row["Specificity"],
             status=row["status"], error=row["error"], out_dir=row["out_dir"],
         )

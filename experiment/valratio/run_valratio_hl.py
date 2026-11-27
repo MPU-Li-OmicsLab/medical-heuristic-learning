@@ -22,8 +22,8 @@ from experiment.mhl import (
     MHL_FILES, MODEL_FILE, add_llm_options, final_version, mhl_configuration, predict_labels, resolve_llm_config,
 )
 from experiment.runtime import (
-    MHL_ITERATIONS, CsvReport, TaskArtifacts, add_output_options, add_seed_options, artifact_hashes, artifacts_match,
-    dataset_identity, file_lock, metric_cells, read_json, run_jobs, selected_seeds, write_json,
+    METRIC_COLUMNS, MHL_ITERATIONS, CsvReport, TaskArtifacts, add_output_options, add_seed_options, artifact_hashes,
+    artifacts_match, dataset_identity, file_lock, metric_cells, read_json, run_jobs, selected_seeds, write_json,
 )
 from hl.config import RunConfig
 from hl.metrics import compute_metrics
@@ -45,10 +45,7 @@ FIELD_NAMES = [
     "验证集总量",
     "正例数",
     "负例数",
-    "ACC",
-    "F1",
-    "Sensitivity",
-    "Specificity",
+    *METRIC_COLUMNS,
     "TP",
     "FP",
     "FN",
@@ -286,7 +283,9 @@ def _evaluate_split(name: str, raw: pd.DataFrame, model, out_dir: Path) -> dict:
     metrics_path = out_dir / f"metrics_{name}.json"
     try:
         record = read_json(metrics_path)
-        if artifacts_match(out_dir, (predictions_name,), record["artifacts"]):
+        if all(metric in record["metrics"] for metric in METRIC_COLUMNS) and artifacts_match(
+            out_dir, (predictions_name,), record["artifacts"]
+        ):
             return record["metrics"]
     except (OSError, ValueError, TypeError, KeyError):
         pass

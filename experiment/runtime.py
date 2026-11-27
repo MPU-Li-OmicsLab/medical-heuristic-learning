@@ -23,9 +23,11 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import uuid4
 
+from hl.config import DEFAULT_METRIC_PRIORITY
+
 
 MHL_ITERATIONS = 15
-METRIC_COLUMNS = ("ACC", "F1", "Sensitivity", "Specificity")
+METRIC_COLUMNS = DEFAULT_METRIC_PRIORITY
 CONFUSION_COLUMNS = ("TP", "FP", "FN", "TN")
 _task_progress: ContextVar[tuple[Synchronized, int] | None] = ContextVar("task_progress", default=None)
 
@@ -239,7 +241,7 @@ class TaskArtifacts:
             except (OSError, ValueError, KeyError, TypeError):
                 continue
 
-    def _completed_rows(self, attempt: Path, trained: dict) -> list[dict] | None:
+    def _completed_rows(self, attempt: Path, trained: dict, required_metrics: Sequence[str]) -> list[dict] | None:
         try:
             completed = read_json(attempt / "completed.json")
             rows = completed["rows"]
@@ -248,6 +250,7 @@ class TaskArtifacts:
                 and isinstance(rows, list)
                 and rows
                 and all(row.get("status") in {"ok", "continued"} for row in rows)
+                and all(row.get(name) not in (None, "") for row in rows for name in required_metrics)
                 and artifacts_match(attempt, self.evaluation_files, completed["artifacts"])
             ):
                 return rows
@@ -255,9 +258,9 @@ class TaskArtifacts:
             pass
         return None
 
-    def completed(self) -> tuple[Path, list[dict]] | None:
+    def completed(self, required_metrics: Sequence[str] = ()) -> tuple[Path, list[dict]] | None:
         for attempt, trained in self._trained_attempts():
-            rows = self._completed_rows(attempt, trained)
+            rows = self._completed_rows(attempt, trained, required_metrics)
             if rows is not None:
                 return attempt, rows
         return None
@@ -272,15 +275,17 @@ class TaskArtifacts:
         rerun_existing: bool = False,
         run_label: str = "",
         trains_model: bool = True,
+        count_progress: bool = True,
     ) -> list[dict]:
         with file_lock(self.directory / ".task.lock"):
+            required_metrics = tuple(name for name in METRIC_COLUMNS if name in report.fieldnames)
             trained_attempt = next(self._trained_attempts(), None)
             if trained_attempt and not rerun_existing:
                 attempt, trained = trained_attempt
-                rows = self._completed_rows(attempt, trained)
+                rows = self._completed_rows(attempt, trained, required_metrics)
                 if rows is not None:
                     report.update(rows)
-                    _log_task(f"reuse match=complete train=no {attempt}", finished=True)
+                    _log_task(f"reuse match=complete train=no {attempt}", finished=count_progress)
                     return rows
                 _log_task(f"resume evaluation match=trained train=no {attempt}")
             else:
@@ -319,7 +324,7 @@ class TaskArtifacts:
                 error = f"{type(exc).__name__}: {exc}"
                 (attempt / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
                 outcome = f"error {attempt}: {error}"
-                previous = self.completed()
+                previous = self.completed(required_metrics)
                 rows = previous[1] if previous else [
                     {**key, "status": "error", "error": error, "out_dir": str(attempt)}
                     for key in row_keys
@@ -328,5 +333,5 @@ class TaskArtifacts:
                 (attempt / "error.txt").unlink(missing_ok=True)
                 outcome = f"finished {attempt}"
             report.update(rows)
-            _log_task(outcome, finished=True)
+            _log_task(outcome, finished=count_progress)
             return rows

@@ -78,7 +78,7 @@ export DEEPSEEK_API_KEY="你的密钥"
 - 训练规模为 `3000`、`1000`、`100`、`10`，每种规模的正负样本各占一半。
 - 训练、验证、测试源行互不重叠。训练池中某一类别行数不足时，仅对该类别做有放回抽样。
 
-验证集用于规则演化与版本选择，测试集只用于最终 `final_heuristic_model.py` 的保留集评估。报告 Accuracy、F1、Sensitivity 和 Specificity。
+验证集用于规则演化与版本选择，测试集只用于最终 `final_heuristic_model.py` 的保留集评估。报告 Macro-F1、Micro-F1、ACC、F1、Sensitivity、Specificity。
 
 产物记录目标类别数、可用类别数、是否有放回抽样和唯一源行数。每个种子覆盖 2 个数据集、4 种 U/K 配置和 4 个训练规模，共 32 个任务。
 
@@ -100,7 +100,7 @@ experiment/ablation/log/
 
 重复原命令会跳过产物完整的任务，并自动补写缺失的评估或 CSV 行。`--output-root` 同时指定写入和查找的目录，`--rerun-existing` 强制重新训练选中的任务。
 
-汇总表包含数据集、U、K、训练集规模、四项指标、最终规则版本、状态和产物目录。任务目录包含 `final_heuristic_model.py`、`iteration_log.json`、`split_manifest.json`、`predictions.csv` 和测试摘要。
+汇总表包含数据集、U、K、训练集规模、六项指标、最终规则版本、状态和产物目录。任务目录包含 `final_heuristic_model.py`、`iteration_log.json`、`split_manifest.json`、`predictions.csv` 和测试摘要。
 
 ## 结果解读与运行注意事项
 

@@ -17,12 +17,13 @@ from experiment.continuous_learning.continuous_learning_experiment_common import
     DEFAULT_SEEDS,
     OUTPUT_ROOT,
     REGIME_ORDER,
+    RESULT_FIELDS,
     RESULTS_FILENAME,
     STAGE1_DIRECT,
     STAGE2_CONTINUAL,
     STAGE2_DIRECT,
 )
-from experiment.runtime import MHL_ITERATIONS, add_seed_options, artifact_hashes, selected_seeds
+from experiment.runtime import METRIC_COLUMNS, MHL_ITERATIONS, add_seed_options, artifact_hashes, selected_seeds
 from hl.metrics import compute_metrics
 
 
@@ -45,11 +46,7 @@ def verify(
     if not results_path.exists():
         raise FileNotFoundError(f"Results CSV does not exist: {results_path}")
     results = pd.read_csv(results_path, keep_default_na=False)
-    required_columns = {
-        "模型", "数据集", "seed", "阶段", "ACC", "F1",
-        "Sensitivity", "Specificity", "status", "error", "out_dir",
-    }
-    if set(results.columns) != required_columns:
+    if tuple(results.columns) != RESULT_FIELDS:
         raise AssertionError(f"Unexpected result columns: {list(results.columns)}")
     results = results[results["seed"].astype(int).isin(seeds)]
     keys = list(zip(results["模型"], results["seed"].astype(int), results["阶段"], strict=True))
@@ -80,8 +77,7 @@ def verify(
         failures = results.loc[~results["status"].isin(["ok", "continued"]), ["模型", "seed", "阶段", "error"]]
         raise AssertionError(f"Failed result rows:\n{failures.to_string(index=False)}")
 
-    metric_columns = ("ACC", "F1", "Sensitivity", "Specificity")
-    for metric_name in metric_columns:
+    for metric_name in METRIC_COLUMNS:
         values = pd.to_numeric(results[metric_name], errors="raise")
         if not values.between(0.0, 1.0).all():
             raise AssertionError(f"Metric outside [0,1] in result column {metric_name}")
@@ -115,13 +111,13 @@ def verify(
         if not predictions["y_pred"].equals((predictions["positive_probability"] >= 0.5).astype(int)):
             raise AssertionError(f"Prediction threshold mismatch in {predictions_path}")
         metrics = _read_json(metrics_path)
-        if not all(0.0 <= float(metrics[name]) <= 1.0 for name in ("ACC", "F1", "Sensitivity", "Specificity")):
+        if not all(0.0 <= float(metrics[name]) <= 1.0 for name in METRIC_COLUMNS):
             raise AssertionError(f"Metric outside [0,1] in {metrics_path}")
         recomputed = compute_metrics(
             predictions["y_true"].astype(int).to_numpy(),
             predictions["y_pred"].astype(int).to_numpy(),
         )
-        for metric_name in ("ACC", "F1", "Sensitivity", "Specificity"):
+        for metric_name in METRIC_COLUMNS:
             if abs(float(metrics[metric_name]) - float(recomputed[metric_name])) > 1e-12:
                 raise AssertionError(f"Metric recomputation mismatch for {metric_name} in {out_dir}")
             if f"{float(row[metric_name]):.3f}" != f"{float(metrics[metric_name]):.3f}":

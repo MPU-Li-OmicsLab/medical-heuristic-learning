@@ -68,7 +68,7 @@ HL 入口支持以下环境变量：
 - 每个训练集固定为 1:1 类别比例；某类剩余样本不足目标数量时，对该类进行有放回抽样。
 - 不同训练规模使用确定性种子构造，但它们不是必须彼此嵌套的子集。
 
-最终只在测试集上报告 Accuracy、F1、Sensitivity 和 Specificity。基线的概率到类别转换阈值固定为 0.5。
+最终只在测试集上报告 Macro-F1、Micro-F1、ACC、F1、Sensitivity、Specificity。基线的概率到类别转换阈值固定为 0.5。
 
 ### 基线模型
 
@@ -182,7 +182,7 @@ experiment/contrast1/log/
 └── seed<seed>/<数据集>/train<规模>/<模型>/run-<尝试编号>/
 ```
 
-汇总表记录模型、数据集、训练集数据量、四项指标、最佳 epoch、checkpoint、`status` 和 `error`。任务目录主要包含：
+汇总表记录模型、数据集、训练集数据量、六项指标、最佳 epoch、checkpoint、`status` 和 `error`。任务目录主要包含：
 
 | 文件 | 内容 |
 | --- | --- |

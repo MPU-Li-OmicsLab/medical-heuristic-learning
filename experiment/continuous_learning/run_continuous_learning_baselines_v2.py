@@ -25,8 +25,8 @@ from experiment.modeling.train_eval import (
     load_fitted_model, model_artifact_names, predict_positive_probability, save_fitted_model,
 )
 from experiment.runtime import (
-    TaskArtifacts, add_output_options, add_seed_options, artifact_hashes, artifacts_match, read_json, run_jobs,
-    selected_seeds, write_json,
+    METRIC_COLUMNS, TaskArtifacts, add_output_options, add_seed_options, artifact_hashes, artifacts_match,
+    read_json, run_jobs, selected_seeds, write_json,
 )
 from hl.metrics import compute_metrics
 
@@ -142,7 +142,9 @@ def _evaluate_endpoint(attempt: Path, stage: str, key: dict, data) -> dict:
     files = (*EVAL_FILES, _manifest_name(stage))
     try:
         record = read_json(out_dir / "evaluation.json")
-        if artifacts_match(out_dir, files, record["artifacts"]):
+        if all(record["row"].get(name) not in (None, "") for name in METRIC_COLUMNS) and artifacts_match(
+            out_dir, files, record["artifacts"]
+        ):
             return record["row"]
     except (OSError, ValueError, TypeError, KeyError):
         pass

@@ -3,7 +3,7 @@
 本实验只针对 MHL（不运行任何机器学习/深度学习对比模型）。它先在固定的
 UKB 数据划分上训练一个 MHL 白盒规则模型，然后对其最终
 `final_heuristic_model.py` 在 7 个不同"正类:负类"比例的验证集上分别评估，
-记录 Accuracy、F1、Sensitivity、Specificity 以及 TP、FP、FN、TN。
+记录 Macro-F1、Micro-F1、ACC、F1、Sensitivity、Specificity 以及 TP、FP、FN、TN。
 
 所有命令都应在仓库根目录执行。
 
@@ -169,7 +169,7 @@ experiment/valratio/log/seed<seed>/UKB/MHL/run-<尝试编号>/
 experiment/valratio/log/valratio_hl_seed<seed>.csv
 ```
 
-字段为：种子、数据集、验证集比例、验证集总量、正例数、负例数、ACC、
+字段为：种子、数据集、验证集比例、验证集总量、正例数、负例数、Macro-F1、Micro-F1、ACC、
 F1、Sensitivity、Specificity、TP、FP、FN、TN、status、error、out_dir。
 其中 `TP + FP + FN + TN` 应等于该行验证集总量 3000。
 
@@ -179,5 +179,5 @@ F1、Sensitivity、Specificity、TP、FP、FN、TN、status、error、out_dir。
 - MHL 训练和验证需要远程 LLM 调用，耗时长且产生费用；建议先用
   `--check-split` 确认划分，再单种子完整运行。
 - 评估已有模型时，默认写入 `log/valratio_eval_seed<seed>.csv`。训练和评估产物的路径均受 `--output-root` 控制。
-- 汇总 CSV 中 `ACC`、`F1`、`Sensitivity`、`Specificity` 保留 3 位小数，
+- 汇总 CSV 中 `Macro-F1`、`Micro-F1`、`ACC`、`F1`、`Sensitivity`、`Specificity` 保留 3 位小数，
   `TP/FP/FN/TN` 为整数。

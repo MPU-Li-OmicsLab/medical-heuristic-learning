@@ -21,8 +21,8 @@ from experiment.mhl import (
     MHL_FILES, MODEL_FILE, add_llm_options, mhl_configuration, predict_labels, resolve_llm_config,
 )
 from experiment.runtime import (
-    MHL_ITERATIONS, TaskArtifacts, add_output_options, add_seed_options, artifact_hashes, file_lock, read_json,
-    run_jobs, selected_seeds, write_json,
+    METRIC_COLUMNS, MHL_ITERATIONS, TaskArtifacts, add_output_options, add_seed_options, artifact_hashes,
+    file_lock, read_json, run_jobs, selected_seeds, write_json,
 )
 from hl.config import LLMConfig, RunConfig
 from hl.continuous_learning import ContinuousLearningConfig, run_continuous_learning
@@ -131,13 +131,19 @@ def _run_seed(
     )
     stage1_task = stage_task(STAGE1_DIRECT, stage1_cfg, None)
     with file_lock(seed_root / ".stages.lock"):
-        for stage in stages:
+        scheduled_stages = stages
+        if STAGE2_CONTINUAL in stages and STAGE1_DIRECT not in stages:
+            # Repair a compatible Stage 1 report from its trained model before using it as a source.
+            previous = stage1_task.completed()
+            if previous and any(row.get(metric) in (None, "") for row in previous[1] for metric in METRIC_COLUMNS):
+                scheduled_stages = (STAGE1_DIRECT, *stages)
+        for stage in scheduled_stages:
             source = None
             if stage == STAGE1_DIRECT:
                 cfg = stage1_cfg
                 task = stage1_task
             elif stage == STAGE2_CONTINUAL:
-                previous = stage1_task.completed()
+                previous = stage1_task.completed(METRIC_COLUMNS)
                 drift = build_stage2_drift_template(settings)
                 if previous is not None:
                     source_path, source_rows = previous
@@ -165,7 +171,8 @@ def _run_seed(
                 ),
                 report=report,
                 row_keys=[row_key],
-                rerun_existing=rerun_existing,
+                rerun_existing=rerun_existing and stage in stages,
+                count_progress=stage in stages,
                 run_label=run_label,
             )
 

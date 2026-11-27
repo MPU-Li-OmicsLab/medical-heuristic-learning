@@ -74,7 +74,7 @@ export VVEAI_GPT55_API_KEY="你的密钥"
 3. 从剩余训练池抽取 1,000 条 1:1 平衡训练数据；某一类别不足 500 条时允许有放回抽样。
 4. 使用相同的 HL 配置完成单变量探测、知识生成、初始规则和最多 15 轮迭代优化。
 5. 加载 `final_heuristic_model.py`，仅在最后对保留测试集评估。
-6. 报告 Accuracy、F1、Sensitivity 和 Specificity。
+6. 报告 Macro-F1、Micro-F1、ACC、F1、Sensitivity、Specificity。
 
 DeepSeek 的四个配置分别组合 `pro/flash` 模型与 `high/max` thinking strength；所有配置温度均为 0。默认种子为 `36 40 42`，完整运行共有：
 
@@ -144,7 +144,7 @@ uv run python experiment/contrast0/run_contrast0.py --seeds 36 38 40 --workers 3
 experiment/contrast0/log/contrast0_seed<seed>.csv
 ```
 
-脚本在每个任务结束后原子更新 CSV，字段包括大模型、数据集、四项指标、`status` 和 `error`，因此中途终止时已完成结果仍可用于续跑。
+脚本在每个任务结束后原子更新 CSV，字段包括大模型、数据集、六项指标、`status` 和 `error`，因此中途终止时已完成结果仍可用于续跑。
 
 每个任务的产物目录为：
 
@@ -170,7 +170,7 @@ experiment/contrast0/log/contrast0_seed<seed>.csv
 
 ## 结果解读与注意事项
 
-- 四项指标都来自未参与训练和规则迭代的 1,000 条平衡测试集。
+- 六项指标都来自未参与训练和规则迭代的 1,000 条平衡测试集。
 - 不同种子会改变训练、验证和测试样本，应按模型、数据集汇总三个种子的结果。
 - 训练集在类别不足时可能有放回抽样；相关采样元数据会写入测试摘要。
 - `status=error` 时先查看汇总表的 `error` 和产物目录，再重复原命令。

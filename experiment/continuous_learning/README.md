@@ -313,7 +313,7 @@ uv run python \
 experiment/continuous_learning/log/continuous_baselines_v2_results.csv
 ```
 
-字段为模型、数据集、seed、阶段、ACC、F1、Sensitivity、Specificity、`status`、`error` 和 `out_dir`。直接训练端点成功状态为 `ok`，持续学习端点成功状态为 `continued`。脚本在每个模型或端点结束后更新该表，便于中断恢复。
+字段为模型、数据集、seed、阶段、Macro-F1、Micro-F1、ACC、F1、Sensitivity、Specificity、`status`、`error` 和 `out_dir`。直接训练端点成功状态为 `ok`，持续学习端点成功状态为 `continued`。脚本在每个模型或端点结束后更新该表，便于中断恢复。
 
 ### 冻结数据清单
 
@@ -331,7 +331,7 @@ experiment/continuous_learning/log/
 | 文件 | 内容 |
 | --- | --- |
 | `predictions.csv` | 800 条测试预测、真实标签、硬预测和正类概率 |
-| `metrics.json` | 四项测试指标 |
+| `metrics.json` | 六项测试指标 |
 | `run_manifest.json` | Stage 1 或 Stage 2 直接训练协议 |
 | `continuation_manifest.json` | Stage 2 持续学习的源模型、迁移和防回放证据 |
 | `resolved_model_config.json` | 实际训练参数和预处理配置 |
@@ -391,7 +391,7 @@ uv run python \
 - 每个端点恰有 800 条预测。
 - 预测源行等于冻结测试清单，Stage 1 与 Stage 2 各子集无交集。
 - 正类概率位于 `[0, 1]`，0.5 阈值生成的标签与文件一致。
-- 从预测重新计算的四项指标与 `metrics.json`、汇总表一致。
+- 从预测重新计算的六项指标与 `metrics.json`、汇总表一致。
 - 运行清单或持续学习清单存在且阶段语义一致。
 - Stage 2 直接分支没有读取 Stage 1 状态。
 - 持续分支的源模型、参数迁移、模型重载和防数据回放证据一致。
