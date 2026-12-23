@@ -14,4 +14,9 @@ temp/
 example_out0/
 example_out_continuous_learning/
 *.csv
+*.log
+*.sh
+*.lock
 AGENTS.md
+data/YHD_bicarbonate.csv
+experiment/old
