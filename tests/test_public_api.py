@@ -55,7 +55,14 @@ def test_critical_configuration_defaults() -> None:
     assert llm_cfg.thinking_strength is None
     assert THINKING_STRENGTH_LEVELS == ("low", "medium", "high", "xhigh", "max")
     assert run_cfg.iterations == 10
-    assert run_cfg.metric_priority == ("F1", "ACC", "Sensitivity", "Specificity")
+    assert run_cfg.metric_priority == continuous_cfg.metric_priority == (
+        "Macro-F1",
+        "Micro-F1",
+        "ACC",
+        "F1",
+        "Sensitivity",
+        "Specificity",
+    )
     assert run_cfg.llm_enabled is True
     assert run_cfg.run_univariate_probe is True
     assert run_cfg.run_knowledge_probe is True

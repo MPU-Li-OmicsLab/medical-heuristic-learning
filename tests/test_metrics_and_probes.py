@@ -17,19 +17,21 @@ from tests.support import ScriptedLLM, make_knowledge_table, prompt_text
 
 def test_compute_metrics_for_binary_classification() -> None:
     metrics = compute_metrics(
-        np.asarray([0, 0, 1, 1]),
-        np.asarray([0, 1, 1, 0]),
+        np.asarray([0, 0, 1, 1, 1]),
+        np.asarray([0, 0, 1, 0, 0]),
     )
 
     assert metrics == {
-        "ACC": 0.5,
+        "ACC": 0.6,
         "F1": 0.5,
-        "Sensitivity": 0.5,
-        "Specificity": 0.5,
+        "Macro-F1": pytest.approx(7 / 12),
+        "Micro-F1": 0.6,
+        "Sensitivity": 1 / 3,
+        "Specificity": 1.0,
         "TP": 1,
-        "FP": 1,
-        "TN": 1,
-        "FN": 1,
+        "FP": 0,
+        "TN": 2,
+        "FN": 2,
     }
 
 
@@ -42,6 +44,8 @@ def test_compute_metrics_for_all_correct_and_all_wrong_binary_predictions() -> N
     assert correct == {
         "ACC": 1.0,
         "F1": 1.0,
+        "Macro-F1": 1.0,
+        "Micro-F1": 1.0,
         "Sensitivity": 1.0,
         "Specificity": 1.0,
         "TP": 2,
@@ -52,6 +56,8 @@ def test_compute_metrics_for_all_correct_and_all_wrong_binary_predictions() -> N
     assert wrong == {
         "ACC": 0.0,
         "F1": 0.0,
+        "Macro-F1": 0.0,
+        "Micro-F1": 0.0,
         "Sensitivity": 0.0,
         "Specificity": 0.0,
         "TP": 0,
